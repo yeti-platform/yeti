@@ -792,7 +792,7 @@ class ArangoYetiConnector(AbstractYetiConnector):
         doc_dict = self.model_dump(exclude_unset=True, exclude=exclude)
 
         def write():
-            if doc_dict.get("id") is not None:
+            if upsert and doc_dict.get("id") is not None:
                 fields = ["acls"] + self._exclude_overwrite
                 return (
                     self._update(self.model_dump_json(exclude=fields)),

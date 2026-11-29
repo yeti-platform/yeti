@@ -1025,3 +1025,466 @@ class rbacTest(unittest.TestCase):
             ).status_code,
             200,
         )
+
+    def test_create_ignores_client_supplied_id(self):
+        """Client-supplied `id` on create routes cannot overwrite or claim
+        ownership of an existing restricted object."""
+        from core.schemas.agent_persona import AgentPersona
+
+        self.user2.global_role = roles.Role.WRITER
+        self.user2.save()
+        headers = {"Authorization": f"Bearer {self.user2_token}"}
+
+        self.entity1.description = "alice-secret-desc"
+        self.entity1 = self.entity1.save()
+        self.user1.link_to_acl(self.entity1, roles.Role.OWNER)
+
+        ind = indicator.Regex(
+            name="alice-secret-regex",
+            pattern="alice-pattern",
+            diamond=indicator.DiamondModel.capability,
+        ).save()
+        self.user1.link_to_acl(ind, roles.Role.OWNER)
+
+        obs = observable.Hostname(value="alice-secret.example.com").save()
+        self.user1.link_to_acl(obs, roles.Role.OWNER)
+
+        persona = AgentPersona(
+            name="alice-persona",
+            instruction="Alice confidential persona instructions",
+        ).save()
+        self.user1.link_to_acl(persona, roles.Role.OWNER)
+
+        # 1. Entity create with victim `id` creates a new entity, leaving victim intact.
+        res = client.post(
+            "/api/v2/entities/",
+            json={
+                "entity": {
+                    "id": self.entity1.id,
+                    "name": "bob-malware",
+                    "type": "malware",
+                    "description": "overwritten-by-bob",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], self.entity1.id)
+        self.assertEqual(
+            entity.Malware.get(self.entity1.id).description, "alice-secret-desc"
+        )
+        self.assertFalse(
+            self.user2.has_permissions(self.entity1.extended_id, roles.Permission.READ)
+        )
+
+        # 2. Two-step entity upsert (own existing name + victim `id`) also leaves victim intact.
+        res = client.post(
+            "/api/v2/entities/",
+            json={
+                "entity": {
+                    "id": self.entity1.id,
+                    "name": "bob-malware",
+                    "type": "malware",
+                    "description": "bob-updated",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            entity.Malware.get(self.entity1.id).description, "alice-secret-desc"
+        )
+        self.assertFalse(
+            self.user2.has_permissions(self.entity1.extended_id, roles.Permission.READ)
+        )
+
+        # 3. Indicator create with victim `id` leaves victim intact.
+        res = client.post(
+            "/api/v2/indicators/",
+            json={
+                "indicator": {
+                    "id": ind.id,
+                    "name": "bob-regex",
+                    "type": "regex",
+                    "pattern": "bob-pattern",
+                    "diamond": "capability",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], ind.id)
+        self.assertEqual(indicator.Regex.get(ind.id).pattern, "alice-pattern")
+        self.assertFalse(
+            self.user2.has_permissions(ind.extended_id, roles.Permission.READ)
+        )
+
+        # 4. Extended observable create with victim `id` leaves victim intact.
+        res = client.post(
+            "/api/v2/observables/extended",
+            json={
+                "observable": {
+                    "id": obs.id,
+                    "value": "bob.example.com",
+                    "type": "hostname",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], obs.id)
+        self.assertEqual(
+            observable.Hostname.get(obs.id).value, "alice-secret.example.com"
+        )
+        self.assertFalse(
+            self.user2.has_permissions(obs.extended_id, roles.Permission.READ)
+        )
+
+        # 5. Agent persona create with victim `id` leaves victim intact.
+        res = client.post(
+            "/api/v2/agentpersonas/",
+            json={
+                "persona": {
+                    "id": persona.id,
+                    "name": "bob-persona",
+                    "instruction": "Bob persona instructions long enough",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], persona.id)
+        self.assertEqual(
+            AgentPersona.get(persona.id).instruction,
+            "Alice confidential persona instructions",
+        )
+        self.assertFalse(
+            self.user2.has_permissions(persona.extended_id, roles.Permission.READ)
+        )
+
+    def test_observable_create_guess_and_whitespace_do_not_bypass_acls(self):
+        """Creating an observable with `type='guess'` or padded whitespace
+        must not return or grant ownership of an existing restricted observable."""
+        self.user2.global_role = roles.Role.WRITER
+        self.user2.save()
+        headers = {"Authorization": f"Bearer {self.user2_token}"}
+
+        obs = observable.Hostname(value="secret-c2.example.com").save()
+        obs.add_context("alice-intel", {"note": "confidential"})
+        obs.tag(["alice-tag"])
+        self.user1.link_to_acl(obs, roles.Role.OWNER)
+
+        for payload in (
+            {"value": "secret-c2.example.com", "type": "guess", "tags": ["pwned"]},
+            {
+                "value": "  secret-c2.example.com  ",
+                "type": "hostname",
+                "tags": ["pwned"],
+            },
+        ):
+            res = client.post("/api/v2/observables/", json=payload, headers=headers)
+            self.assertEqual(res.status_code, 400, res.text)
+            self.assertNotIn("confidential", res.text)
+
+        res = client.post(
+            "/api/v2/observables/extended",
+            json={
+                "observable": {
+                    "value": "  secret-c2.example.com  ",
+                    "type": "hostname",
+                },
+                "tags": ["pwned"],
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertNotIn("confidential", res.text)
+
+        refreshed = observable.Hostname.get(obs.id)
+        self.assertEqual([t.name for t in refreshed.tags], ["alice-tag"])
+        self.assertFalse(
+            self.user2.has_permissions(obs.extended_id, roles.Permission.READ)
+        )
+
+    def test_forensic_artifact_patch_cannot_overwrite_other_artifact(self):
+        """Patching a ForensicArtifact YAML with another artifact's `name:`
+        must reject the collision rather than overwriting the other artifact."""
+        self.user2.global_role = roles.Role.WRITER
+        self.user2.save()
+        headers = {"Authorization": f"Bearer {self.user2_token}"}
+
+        alice_yaml = (
+            "name: AliceSecretArtifact\n"
+            "doc: Alice confidential artifact\n"
+            "sources:\n"
+            "- type: FILE\n"
+            "  attributes:\n"
+            "    paths:\n"
+            "    - /etc/alice\n"
+        )
+        bob_yaml = (
+            "name: BobArtifact\n"
+            "doc: Bob artifact\n"
+            "sources:\n"
+            "- type: FILE\n"
+            "  attributes:\n"
+            "    paths:\n"
+            "    - /etc/bob\n"
+        )
+        hijack_yaml = alice_yaml.replace(
+            "Alice confidential artifact", "Hijacked by Bob"
+        )
+
+        alice_art = indicator.ForensicArtifact.from_yaml_string(alice_yaml)[0]
+        self.user1.link_to_acl(alice_art, roles.Role.OWNER)
+
+        bob_art = indicator.ForensicArtifact.from_yaml_string(bob_yaml)[0]
+        bob_art.tag(["bob-tag"])
+        bob_art.add_context("bob-src", {"k": "v"})
+        self.user2.link_to_acl(bob_art, roles.Role.OWNER)
+
+        res = client.patch(
+            f"/api/v2/indicators/{bob_art.id}",
+            json={
+                "indicator": {
+                    "name": "BobArtifact",
+                    "type": "forensicartifact",
+                    "pattern": hijack_yaml,
+                    "diamond": "victim",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 409, res.text)
+        self.assertIn(
+            "Alice confidential artifact",
+            indicator.ForensicArtifact.get(alice_art.id).description,
+        )
+
+        # Multi-document YAML where doc 2 names Alice's artifact must not touch Alice's artifact
+        # and must preserve Bob's tags and context on update.
+        updated_bob_yaml = bob_yaml.replace("Bob artifact", "Bob updated artifact")
+        multidoc_yaml = f"{updated_bob_yaml}---\n{hijack_yaml}"
+        res = client.patch(
+            f"/api/v2/indicators/{bob_art.id}",
+            json={
+                "indicator": {
+                    "name": "BobArtifact",
+                    "type": "forensicartifact",
+                    "pattern": multidoc_yaml,
+                    "diamond": "victim",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["id"], bob_art.id)
+        self.assertIn("Bob updated artifact", res.json()["description"])
+        self.assertEqual([t["name"] for t in res.json()["tags"]], ["bob-tag"])
+        self.assertEqual(res.json()["context"][0]["source"], "bob-src")
+        self.assertIn(
+            "Alice confidential artifact",
+            indicator.ForensicArtifact.get(alice_art.id).description,
+        )
+
+    def test_patch_and_export_ignore_client_supplied_id(self):
+        """Client-supplied `id` in PATCH bodies and ExportTask create/patch
+        must only modify the caller's own target and leave other objects intact."""
+        self.user2.global_role = roles.Role.WRITER
+        self.user2.save()
+        headers = {"Authorization": f"Bearer {self.user2_token}"}
+
+        # Victims owned by user1
+        self.entity1.description = "alice-entity"
+        self.entity1 = self.entity1.save()
+        self.user1.link_to_acl(self.entity1, roles.Role.OWNER)
+
+        alice_ind = indicator.Regex(
+            name="alice-ind",
+            pattern="alice-pat",
+            diamond=indicator.DiamondModel.capability,
+        ).save()
+        self.user1.link_to_acl(alice_ind, roles.Role.OWNER)
+
+        alice_obs = observable.Hostname(value="alice-obs.example.com").save()
+        self.user1.link_to_acl(alice_obs, roles.Role.OWNER)
+
+        alice_grp = rbac.Group(name="alice-grp", description="alice-desc").save()
+        self.user1.link_to_acl(alice_grp, roles.Role.OWNER)
+
+        # Caller's own objects
+        bob_ent = entity.Malware(name="bob-ent", description="orig").save()
+        self.user2.link_to_acl(bob_ent, roles.Role.OWNER)
+
+        bob_ind = indicator.Regex(
+            name="bob-ind",
+            pattern="bob-pat",
+            diamond=indicator.DiamondModel.capability,
+        ).save()
+        self.user2.link_to_acl(bob_ind, roles.Role.OWNER)
+
+        bob_obs = observable.Hostname(value="bob-obs.example.com").save()
+        self.user2.link_to_acl(bob_obs, roles.Role.OWNER)
+
+        bob_grp = rbac.Group(name="bob-grp", description="orig").save()
+        self.user2.link_to_acl(bob_grp, roles.Role.OWNER)
+
+        res = client.patch(
+            f"/api/v2/entities/{bob_ent.id}",
+            json={
+                "entity": {
+                    "id": self.entity1.id,
+                    "name": "bob-ent",
+                    "type": "malware",
+                    "description": "patched-bob",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            entity.Malware.get(self.entity1.id).description, "alice-entity"
+        )
+        self.assertEqual(entity.Malware.get(bob_ent.id).description, "patched-bob")
+
+        res = client.patch(
+            f"/api/v2/indicators/{bob_ind.id}",
+            json={
+                "indicator": {
+                    "id": alice_ind.id,
+                    "name": "bob-ind",
+                    "type": "regex",
+                    "pattern": "patched-pat",
+                    "diamond": "capability",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(indicator.Regex.get(alice_ind.id).pattern, "alice-pat")
+        self.assertEqual(indicator.Regex.get(bob_ind.id).pattern, "patched-pat")
+
+        res = client.patch(
+            f"/api/v2/observables/{bob_obs.id}",
+            json={
+                "observable": {
+                    "id": alice_obs.id,
+                    "value": "bob-obs-2.example.com",
+                    "type": "hostname",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            observable.Hostname.get(alice_obs.id).value, "alice-obs.example.com"
+        )
+        self.assertEqual(
+            observable.Hostname.get(bob_obs.id).value, "bob-obs-2.example.com"
+        )
+
+        res = client.patch(
+            f"/api/v2/groups/{bob_grp.id}",
+            json={
+                "rbacgroup": {
+                    "id": alice_grp.id,
+                    "name": "bob-grp",
+                    "description": "patched-grp",
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(rbac.Group.get(alice_grp.id).description, "alice-desc")
+        self.assertEqual(rbac.Group.get(bob_grp.id).description, "patched-grp")
+
+        # ExportTask create and PATCH with victim `id`
+        Path("/opt/yeti/templates").mkdir(parents=True, exist_ok=True)
+        tmpl = template.Template(
+            name="IdGuardExportTmpl",
+            template="{% for o in data %}{{ o.value }}{% endfor %}",
+        ).save()
+        self.addCleanup(
+            lambda: tmpl.delete() if template.Template.find(tmpl.name) else None
+        )
+        alice_export = task.ExportTask(
+            name="AliceProtectedExport",
+            template_name=tmpl.name,
+            include_tags=["alice-secret"],
+            owner=self.user1.username,
+        ).save()
+
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "id": alice_export.id,
+                    "name": "BobOwnExport",
+                    "template_name": tmpl.name,
+                    "include_tags": ["bob"],
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertNotEqual(res.json()["id"], alice_export.id)
+        self.assertEqual(
+            task.ExportTask.get(alice_export.id).owner, self.user1.username
+        )
+
+        res = client.patch(
+            "/api/v2/tasks/export/BobOwnExport",
+            json={
+                "export": {
+                    "id": alice_export.id,
+                    "name": "BobOwnExport",
+                    "template_name": tmpl.name,
+                    "include_tags": ["bob-2"],
+                }
+            },
+            headers=headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        refreshed_alice_export = task.ExportTask.get(alice_export.id)
+        self.assertEqual(refreshed_alice_export.owner, self.user1.username)
+        self.assertEqual(refreshed_alice_export.include_tags, ["alice-secret"])
+
+    def test_dfiq_extract_indicators_does_not_overwrite_existing_query(self):
+        """`dfiq.extract_indicators` must not overwrite an existing Query of the
+        same name or return pre-existing Queries as newly added."""
+        from core.schemas import dfiq as dfiq_schema
+
+        alice_query = indicator.Query(
+            name="Check logs (opensearch_query)",
+            pattern="alice-confidential-query",
+            query_type="opensearch_query",
+            location="opensearch_query",
+            diamond=indicator.DiamondModel.victim,
+        ).save()
+        self.user1.link_to_acl(alice_query, roles.Role.OWNER)
+
+        question_yaml = (
+            "name: Bob question\n"
+            "id: Q1999\n"
+            "type: question\n"
+            "dfiq_version: 1.1.0\n"
+            "parent_ids:\n"
+            "- F1005\n"
+            "approaches:\n"
+            "- name: Approach 1\n"
+            "  description: desc\n"
+            "  steps:\n"
+            "  - name: Check logs\n"
+            "    stage: analysis\n"
+            "    type: opensearch_query\n"
+            "    value: bob-overwrite-attempt\n"
+        )
+        question = dfiq_schema.DFIQQuestion.from_yaml(question_yaml).save()
+        added = dfiq_schema.extract_indicators(question, user=self.user2.username)
+        self.assertEqual(added, [])
+        self.assertEqual(
+            indicator.Query.get(alice_query.id).pattern, "alice-confidential-query"
+        )
+        self.assertFalse(
+            self.user2.has_permissions(alice_query.extended_id, roles.Permission.READ)
+        )

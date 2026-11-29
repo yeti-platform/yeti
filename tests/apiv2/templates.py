@@ -1,9 +1,11 @@
 import json
 import logging
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -118,3 +120,53 @@ class TemplateTest(unittest.TestCase):
         data = response.text
         self.assertEqual(response.status_code, 404, data)
         self.assertEqual(json.loads(data), {"detail": "Template NotExist not found."})
+
+    def test_template_path_traversal_rejected(self):
+        from core.config.config import yeti_config
+
+        obs = ipv4.IPv4(value="9.9.9.9").save()
+        with tempfile.TemporaryDirectory() as root_str:
+            root = Path(root_str)
+            secret_file = root / "secret.jinja2"
+            secret_file.write_text("TOPSECRET {{ 7 * 7 }}")
+            template_dir = root / "templates"
+            template_dir.mkdir()
+            (template_dir / "ok.jinja2").write_text("OK")
+            (template_dir / "escape_link.jinja2").symlink_to(secret_file)
+
+            orig_get = yeti_config.get
+
+            def fake_get(section, key=None, default=None):
+                if section == "system" and key == "template_dir":
+                    return str(template_dir)
+                return orig_get(section, key, default)
+
+            with mock.patch.object(yeti_config, "get", side_effect=fake_get):
+                self.assertIsNone(Template.find("../secret"))
+                self.assertIsNone(Template.find("escape_link"))
+                with self.assertRaises(ValueError):
+                    Template(name="../pwn", template="x").save()
+                with self.assertRaises(ValueError):
+                    Template(name="../secret", template="x").delete()
+                self.assertTrue(secret_file.exists())
+
+                res = client.post(
+                    "/api/v2/templates/render",
+                    json={"template_name": "../secret", "observable_ids": [obs.id]},
+                )
+                self.assertEqual(res.status_code, 404, res.text)
+                self.assertNotIn("TOPSECRET", res.text)
+
+                search_res = client.post("/api/v2/templates/search", json={"name": ""})
+                self.assertEqual(search_res.status_code, 200, search_res.text)
+                names = [t["name"] for t in search_res.json()["templates"]]
+                self.assertEqual(names, ["ok"])
+
+                traversal_search = client.post(
+                    "/api/v2/templates/search", json={"name": "../secret"}
+                )
+                self.assertEqual(traversal_search.status_code, 200)
+                self.assertEqual(traversal_search.json()["templates"], [])
+
+                Template(name="ok", template="OK").delete()
+                self.assertFalse((template_dir / "ok.jinja2").exists())

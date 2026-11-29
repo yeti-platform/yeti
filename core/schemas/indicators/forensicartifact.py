@@ -1,7 +1,7 @@
 import io
 import logging
 import re
-from typing import ClassVar, Literal, cast
+from typing import ClassVar, Literal
 
 import yaml
 from artifacts import definitions, reader, writer
@@ -42,14 +42,11 @@ class ForensicArtifact(indicator.Indicator):
         return value
 
     @classmethod
-    def from_yaml_string(
-        cls, yaml_string: str, update_parents: bool = False
-    ) -> list["ForensicArtifact"]:
+    def parse_yaml_string(cls, yaml_string: str) -> list["ForensicArtifact"]:
         artifact_reader = reader.YamlArtifactsReader()
         artifact_writer = writer.YamlArtifactsWriter()
 
-        artifacts_dict: dict[str, "ForensicArtifact"] = {}
-
+        parsed: list["ForensicArtifact"] = []
         for definition in artifact_reader.ReadFileObject(io.StringIO(yaml_string)):
             definition_dict = definition.AsDict()
             definition_dict["description"] = definition_dict.pop("doc")
@@ -62,8 +59,18 @@ class ForensicArtifact(indicator.Indicator):
             definition_dict["location"] = "host"
             definition_dict["diamond"] = indicator.DiamondModel.victim
             definition_dict["relevant_tags"] = [definition_dict["name"]]
-            forensic_indicator = cast("ForensicArtifact", cls(**definition_dict).save())
-            artifacts_dict[definition.name] = forensic_indicator
+            parsed.append(cls(**definition_dict))
+        return parsed
+
+    @classmethod
+    def from_yaml_string(
+        cls, yaml_string: str, update_parents: bool = False
+    ) -> list["ForensicArtifact"]:
+        artifacts_dict: dict[str, "ForensicArtifact"] = {}
+
+        for artifact in cls.parse_yaml_string(yaml_string):
+            forensic_indicator = artifact.save()
+            artifacts_dict[forensic_indicator.name] = forensic_indicator
 
         if update_parents:
             for artifact in artifacts_dict.values():

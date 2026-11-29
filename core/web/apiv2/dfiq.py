@@ -347,7 +347,7 @@ def patch(httpreq: Request, request: PatchDFIQRequest, id: str) -> dfiq.DFIQType
         )
     db_dfiq.get_acls()
     updated_dfiq = db_dfiq.model_copy(
-        update=update_data.model_dump(exclude={"created"})
+        update=update_data.model_dump(exclude={"id", "created", "acls", "root_type"})
     )
     new = updated_dfiq.save()
     new.get_acls()

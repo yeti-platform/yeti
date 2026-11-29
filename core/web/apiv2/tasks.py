@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import taskscheduler
+from core import errors, taskscheduler
 from core.schemas import rbac, roles
 from core.schemas import user as user_schema
 from core.schemas.task import ExportTask, Task, TaskParams, TaskType, TaskTypes
@@ -118,6 +118,7 @@ def search(request: TaskSearchRequest) -> TaskSearchResponse:
 @rbac.global_permission(roles.Permission.WRITE)
 def new_export(httpreq: Request, request: NewExportRequest) -> ExportTask:
     """Creates a new ExportTask in the database."""
+    request.export.clear_id()
     if _export_file_name_conflicts(request.export):
         raise HTTPException(
             status_code=409,
@@ -130,7 +131,13 @@ def new_export(httpreq: Request, request: NewExportRequest) -> ExportTask:
             detail=f"ExportTask could not be created: Template {request.export.template_name} not found",
         )
     request.export.owner = httpreq.state.user.username
-    export = request.export.save()
+    try:
+        export = request.export.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"ExportTask {request.export.name} conflicts with an existing export name or output file",
+        )
     return export
 
 
@@ -154,7 +161,9 @@ def patch_export(
             detail=f"ExportTask could not be patched: Template {request.export.template_name} not found",
         )
 
-    update_data = request.export.model_dump(exclude_unset=True, exclude={"owner"})
+    update_data = request.export.model_dump(
+        exclude_unset=True, exclude={"id", "owner", "acls", "root_type"}
+    )
     updated_export = db_export.model_copy(update=update_data)
     if _export_file_name_conflicts(updated_export, exclude_id=db_export.id):
         raise HTTPException(

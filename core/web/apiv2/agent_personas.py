@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from core import errors
 from core.schemas import audit, rbac, roles
 from core.schemas.agent_persona import AgentPersona
 
@@ -49,13 +50,20 @@ def _clear_other_defaults(persona: AgentPersona) -> None:
 @rbac.global_permission(roles.Permission.WRITE)
 def new(httpreq: Request, request: NewPersonaRequest) -> AgentPersona:
     """Creates a new agent persona."""
+    request.persona.clear_id()
     if AgentPersona.find(name=request.persona.name):
         raise HTTPException(
             status_code=409,
             detail=f"Persona {request.persona.name} already exists",
         )
 
-    persona = request.persona.save()
+    try:
+        persona = request.persona.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Persona {request.persona.name} already exists",
+        )
     if persona.default:
         _clear_other_defaults(persona)
     rbac.set_acls(persona, user=httpreq.state.user)
