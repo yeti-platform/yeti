@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from core import errors
 from core.schemas import audit, rbac, roles
 
 router = APIRouter()
@@ -54,12 +55,14 @@ def get(httpreq: Request, id: str) -> rbac.Group:
 @router.post("")
 @rbac.global_permission(roles.Permission.WRITE)
 def new(httpreq: Request, request: NewGroupRequest) -> rbac.Group:
-    existing = rbac.Group.find(name=request.name)
-    if existing:
+    try:
+        group = rbac.Group(name=request.name, description=request.description).save(
+            upsert=False
+        )
+    except errors.ObjectExistsError:
         raise HTTPException(
             status_code=409, detail=f"Group {request.name} already exists"
         )
-    group = rbac.Group(name=request.name, description=request.description).save()
     rbac.set_acls(group, user=httpreq.state.user, set_default=False)
     audit.log_timeline(httpreq.state.username, group)
     return group

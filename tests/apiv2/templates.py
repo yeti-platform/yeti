@@ -161,3 +161,12 @@ class TemplateTest(unittest.TestCase):
                 self.assertEqual(search_res.status_code, 200, search_res.text)
                 names = [t["name"] for t in search_res.json()["templates"]]
                 self.assertEqual(names, ["ok"])
+
+                traversal_search = client.post(
+                    "/api/v2/templates/search", json={"name": "../secret"}
+                )
+                self.assertEqual(traversal_search.status_code, 200)
+                self.assertEqual(traversal_search.json()["templates"], [])
+
+                Template(name="ok", template="OK").delete()
+                self.assertFalse((template_dir / "ok.jinja2").exists())
