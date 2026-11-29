@@ -82,6 +82,7 @@ router = APIRouter()
 @rbac.global_permission(roles.Permission.WRITE)
 def new(httpreq: Request, request: NewEntityRequest) -> EntityResponse:
     """Creates a new entity in the database."""
+    request.entity.clear_id()
     try:
         new = request.entity.save(upsert=False)
     except errors.ObjectExistsError:
@@ -119,7 +120,9 @@ def patch(httpreq: Request, request: PatchEntityRequest, id: str) -> EntityRespo
             detail=f"Entity {id} type mismatch. Provided '{request.entity.type}'. Expected '{db_entity.type}'",
         )
     db_entity.get_tags()
-    update_data = request.entity.model_dump(exclude_unset=True)
+    update_data = request.entity.model_dump(
+        exclude_unset=True, exclude={"id", "acls", "root_type"}
+    )
     updated_entity = db_entity.model_copy(update=update_data)
     new = updated_entity.save()
     audit.log_timeline(httpreq.state.username, new, old=db_entity)

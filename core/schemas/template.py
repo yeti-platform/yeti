@@ -37,28 +37,36 @@ class Template(BaseModel):
     def root_type(self):
         return self._root_type
 
+    @staticmethod
+    def _resolve_path(name: str) -> Path:
+        base = Path(
+            yeti_config.get("system", "template_dir", "/opt/yeti/templates")
+        ).resolve()
+        candidate = (base / f"{name}.jinja2").resolve()
+        if not candidate.is_relative_to(base):
+            raise ValueError(f"Template name {name!r} escapes template directory")
+        return candidate
+
     def save(self) -> "Template":
         directory = Path(
             yeti_config.get("system", "template_dir", "/opt/yeti/templates")
-        )
-        Path.mkdir(directory, parents=True, exist_ok=True)
-        file = directory / f"{self.name}.jinja2"
+        ).resolve()
+        directory.mkdir(parents=True, exist_ok=True)
+        file = self._resolve_path(self.name)
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(self.template)
         return self
 
     def delete(self) -> None:
-        directory = Path(
-            yeti_config.get("system", "template_dir", "/opt/yeti/templates")
-        )
-        file = directory / f"{self.name}.jinja2"
+        file = self._resolve_path(self.name)
         file.unlink()
 
     @classmethod
     def find(cls, name: str) -> Optional["Template"]:
-        directory = Path(
-            yeti_config.get("system", "template_dir", "/opt/yeti/templates")
-        )
-        file = directory / f"{name}.jinja2"
-        if file.exists():
+        try:
+            file = cls._resolve_path(name)
+        except (ValueError, OSError):
+            return None
+        if file.is_file():
             return Template(name=name, template=file.read_text())
         return None

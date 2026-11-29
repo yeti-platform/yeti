@@ -34,6 +34,9 @@ class YetiBaseModel(BaseModel):
     def id(self):
         return self.__id
 
+    def clear_id(self) -> None:
+        self.__id = None
+
     if TYPE_CHECKING:
         # These are provided at runtime by database_arango.ArangoYetiConnector,
         # which every persisted schema type mixes in. They are declared here

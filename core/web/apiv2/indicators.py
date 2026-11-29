@@ -115,6 +115,7 @@ router = APIRouter()
 @rbac.global_permission(roles.Permission.WRITE)
 def new(httpreq: Request, request: NewIndicatorRequest) -> IndicatorResponse:
     """Creates a new indicator in the database."""
+    request.indicator.clear_id()
     try:
         new = request.indicator.save(upsert=False)
     except errors.ObjectExistsError:
@@ -154,10 +155,44 @@ def patch(
 
     if db_indicator.type == IndicatorType.forensicartifact:
         if db_indicator.pattern != request.indicator.pattern:
-            return ForensicArtifact.from_yaml_string(request.indicator.pattern)[0]
+            parsed = ForensicArtifact.parse_yaml_string(request.indicator.pattern)
+            if not parsed:
+                raise HTTPException(
+                    status_code=400, detail="No ForensicArtifact found in YAML"
+                )
+            artifact = parsed[0]
+            if artifact.name != db_indicator.name:
+                collision = Indicator.find(
+                    name=artifact.name, type=IndicatorType.forensicartifact
+                )
+                if collision and collision.id != db_indicator.id:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Indicator {artifact.name} (forensicartifact) already exists",
+                    )
+            db_indicator.get_tags()
+            updated_artifact = db_indicator.model_copy(
+                update=artifact.model_dump(
+                    exclude={
+                        "id",
+                        "created",
+                        "modified",
+                        "tags",
+                        "context",
+                        "acls",
+                        "root_type",
+                    }
+                )
+            )
+            new = cast("IndicatorTypes", updated_artifact.save())
+            audit.log_timeline(httpreq.state.username, new, old=db_indicator)
+            new.get_acls()
+            return new
 
     db_indicator.get_tags()
-    update_data = request.indicator.model_dump(exclude_unset=True)
+    update_data = request.indicator.model_dump(
+        exclude_unset=True, exclude={"id", "acls", "root_type"}
+    )
     updated_indicator = db_indicator.model_copy(update=update_data)
     new = cast("IndicatorTypes", updated_indicator.save())
 

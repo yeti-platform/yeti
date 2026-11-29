@@ -129,24 +129,29 @@ def new(httpreq: Request, request: NewObservableRequest) -> ObservableResponse:
     Raises:
         HTTPException(400) if observable already exists.
     """
-    if observable.find(value=request.value, type=request.type):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Observable with value {request.value} already exists",
-        )
     try:
-        new = observable.save(type=request.type, value=request.value, tags=request.tags)
-        audit.log_timeline(httpreq.state.username, new)
-        rbac.set_acls(new, user=httpreq.state.user)
-
-        return new
+        obs = observable.create(value=request.value, type=request.type)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+
+    try:
+        new = obs.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Observable with value {obs.value} already exists",
+        )
     except Exception:
         raise HTTPException(
             status_code=400,
             detail="Failed to add observable",
         )
+
+    if request.tags:
+        new.tag(request.tags)
+    audit.log_timeline(httpreq.state.username, new)
+    rbac.set_acls(new, user=httpreq.state.user)
+    return new
 
 
 @router.post("/extended")
@@ -159,25 +164,31 @@ def new_extended(
     Raises:
         HTTPException(400) if observable already exists.
     """
-    if observable.find(value=request.observable.value, type=request.observable.type):
-        raise HTTPException(
-            status_code=400,
-            detail=f"Observable with value {request.observable.value} already exists",
-        )
     try:
-        new = observable.save(
-            **request.observable.model_dump(exclude={"tags"}), tags=request.tags
+        obs = observable.create(
+            **request.observable.model_dump(exclude={"id", "tags", "acls", "root_type"})
         )
-        audit.log_timeline(httpreq.state.username, new)
-        rbac.set_acls(new, user=httpreq.state.user)
-        return new
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+
+    try:
+        new = obs.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Observable with value {obs.value} already exists",
+        )
     except Exception:
         raise HTTPException(
             status_code=400,
             detail="Failed to add observable",
         )
+
+    if request.tags:
+        new.tag(request.tags)
+    audit.log_timeline(httpreq.state.username, new)
+    rbac.set_acls(new, user=httpreq.state.user)
+    return new
 
 
 @router.patch("/{id}")
@@ -193,7 +204,9 @@ def patch(httpreq: Request, request: PatchObservableRequest, id) -> ObservableRe
             detail=f"Observable {id} type mismatch. Provided '{request.observable.type}'. Expected '{db_observable.type}'",
         )
     db_observable.get_tags()
-    update_data = request.observable.model_dump(exclude_unset=True)
+    update_data = request.observable.model_dump(
+        exclude_unset=True, exclude={"id", "acls", "root_type"}
+    )
     updated_observable = db_observable.model_copy(update=update_data)
     new = updated_observable.save()
     new.get_acls()

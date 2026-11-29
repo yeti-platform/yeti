@@ -86,7 +86,9 @@ def patch(httpreq: Request, id: str, request: PatchGroupRequest) -> rbac.Group:
     db_group = rbac.Group.get(id)
     if db_group is None:
         raise HTTPException(status_code=404, detail="Group not found")
-    update_data = request.rbacgroup.model_dump(exclude_unset=True)
+    update_data = request.rbacgroup.model_dump(
+        exclude_unset=True, exclude={"id", "acls", "root_type"}
+    )
     updated_group = db_group.model_copy(update=update_data)
     new = updated_group.save()
     audit.log_timeline(httpreq.state.username, new, old=db_group)

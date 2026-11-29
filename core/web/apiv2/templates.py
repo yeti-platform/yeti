@@ -47,18 +47,24 @@ router = APIRouter()
 
 @router.post("/search")
 def search(request: TemplateSearchRequest) -> TemplateSearchResponse:
-    """Searches for observables."""
-    glob = "*"
-    if request.name:
-        glob = f"*{request.name}*"
-
-    template_dir = yeti_config.get("system", "template_dir", "/opt/yeti/templates")
+    """Searches for templates."""
+    base = Path(
+        yeti_config.get("system", "template_dir", "/opt/yeti/templates")
+    ).resolve()
     files = []
-    total = 0
-    for file in Path(template_dir).rglob(f"{glob}.jinja2"):
-        total += 1
-        files.append(file)
+    if base.is_dir():
+        for file in base.rglob("*.jinja2"):
+            try:
+                resolved = file.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(base) or not resolved.is_file():
+                continue
+            if request.name and request.name not in file.stem:
+                continue
+            files.append(file)
 
+    total = len(files)
     files = sorted(files)
     templates = []
     for file in files[

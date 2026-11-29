@@ -21,7 +21,7 @@ import yaml
 from packaging.version import Version
 from pydantic import BaseModel, Field, computed_field
 
-from core import database_arango
+from core import database_arango, errors
 from core.helpers import now
 from core.schemas import audit, indicator, rbac
 from core.schemas.graph import Relationship
@@ -137,7 +137,7 @@ def extract_indicators(
             elif step.type and step.value and "query" in step.type:
                 query = indicator.Query.find(pattern=step.value)
                 if not query:
-                    query = indicator.Query(
+                    candidate = indicator.Query(
                         name=f"{step.name} ({step.type})",
                         description=step.description or "",
                         pattern=step.value,
@@ -145,10 +145,15 @@ def extract_indicators(
                         query_type=step.type,
                         location=step.type,
                         diamond=indicator.DiamondModel.victim,
-                    ).save()
-                    audit.log_timeline(user, query)
-                question.link_to(query, "query", "Uses query")
-                added_indicators.append(query)
+                    )
+                    try:
+                        query = candidate.save(upsert=False)
+                        audit.log_timeline(user, query)
+                        added_indicators.append(query)
+                    except errors.ObjectExistsError:
+                        query = indicator.Query.find(name=candidate.name)
+                if query:
+                    question.link_to(query, "query", "Uses query")
             else:
                 logging.warning(
                     "Unknown step type %s in %s", step.type, question.dfiq_id
