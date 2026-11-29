@@ -79,8 +79,24 @@ def patch(httpreq: Request, request: PatchPersonaRequest, id: str) -> AgentPerso
     if not existing:
         raise HTTPException(status_code=404, detail=f"Persona {id} not found")
 
-    update = request.persona.model_dump(exclude={"id", "created"})
-    persona = existing.model_copy(update=update).save()
+    update = request.persona.model_dump(
+        exclude_unset=True, exclude={"id", "created", "acls", "root_type"}
+    )
+    updated_persona = existing.model_copy(update=update)
+    if updated_persona.name != existing.name and AgentPersona.find(
+        name=updated_persona.name
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Persona {updated_persona.name} already exists",
+        )
+    try:
+        persona = updated_persona.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Persona {updated_persona.name} already exists",
+        )
     if persona.default:
         _clear_other_defaults(persona)
     audit.log_timeline(httpreq.state.username, persona, old=existing)

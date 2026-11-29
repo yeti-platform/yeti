@@ -303,6 +303,40 @@ class IndicatorTest(unittest.TestCase):
         self.assertEqual(data["pattern"], "blah")
         self.assertEqual(data["type"], "regex")
 
+    def test_patch_indicator_type_mismatch_and_rename_collision(self):
+        mismatch = client.patch(
+            f"/api/v2/indicators/{self.indicator1.id}",
+            json={
+                "indicator": {
+                    "name": self.indicator1.name,
+                    "type": "query",
+                    "pattern": "SELECT 1",
+                    "location": "db",
+                    "query_type": "sql",
+                    "diamond": "capability",
+                }
+            },
+        )
+        self.assertEqual(mismatch.status_code, 400, mismatch.text)
+
+        other = indicator.Regex(
+            name="other-regex",
+            pattern="abc",
+            diamond=indicator.DiamondModel.capability,
+        ).save()
+        collision = client.patch(
+            f"/api/v2/indicators/{other.id}",
+            json={
+                "indicator": {
+                    "name": self.indicator1.name,
+                    "type": "regex",
+                    "pattern": "abc",
+                    "diamond": "capability",
+                }
+            },
+        )
+        self.assertEqual(collision.status_code, 409, collision.text)
+
     def test_bad_regex(self):
         indicator_dict = {
             "name": "badRegex",

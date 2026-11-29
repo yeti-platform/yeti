@@ -93,7 +93,12 @@ def patch(httpreq: Request, id: str, request: PatchGroupRequest) -> rbac.Group:
         exclude_unset=True, exclude={"id", "acls", "root_type"}
     )
     updated_group = db_group.model_copy(update=update_data)
-    new = updated_group.save()
+    try:
+        new = updated_group.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"Group {updated_group.name} already exists"
+        )
     audit.log_timeline(httpreq.state.username, new, old=db_group)
     return new
 

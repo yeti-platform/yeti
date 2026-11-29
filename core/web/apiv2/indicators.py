@@ -152,6 +152,11 @@ def patch(
     db_indicator = Indicator.get(id)
     if not db_indicator:
         raise HTTPException(status_code=404, detail=f"Indicator {id} not found")
+    if db_indicator.type != request.indicator.type:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Indicator {id} type mismatch. Provided '{request.indicator.type}'. Expected '{db_indicator.type}'",
+        )
 
     if db_indicator.type == IndicatorType.forensicartifact:
         if db_indicator.pattern != request.indicator.pattern:
@@ -184,7 +189,13 @@ def patch(
                     }
                 )
             )
-            new = cast("IndicatorTypes", updated_artifact.save())
+            try:
+                new = cast("IndicatorTypes", updated_artifact.save())
+            except errors.ObjectExistsError:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Indicator {updated_artifact.name} (forensicartifact) already exists",
+                )
             audit.log_timeline(httpreq.state.username, new, old=db_indicator)
             new.get_acls()
             return new
@@ -194,7 +205,13 @@ def patch(
         exclude_unset=True, exclude={"id", "acls", "root_type"}
     )
     updated_indicator = db_indicator.model_copy(update=update_data)
-    new = cast("IndicatorTypes", updated_indicator.save())
+    try:
+        new = cast("IndicatorTypes", updated_indicator.save())
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Indicator {updated_indicator.name} ({updated_indicator.type}) already exists",
+        )
 
     if new.type == IndicatorType.forensicartifact:
         new.update_yaml()

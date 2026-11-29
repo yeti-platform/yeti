@@ -45,6 +45,7 @@ from arango.exceptions import (
     AQLQueryExecuteError,
     ArangoServerError,
     DocumentInsertError,
+    DocumentUpdateError,
     IndexCreateError,
     ViewDeleteError,
     ViewGetError,
@@ -59,7 +60,7 @@ from core.events.producer import producer
 
 from .interfaces import AbstractYetiConnector
 
-CODE_DB_VERSION = 5
+CODE_DB_VERSION = 6
 AQL_QUERY_MAX_TTL = 3600 * 12
 
 # Edge collections that back the defined ArangoDB graphs (see create_graphs);
@@ -336,6 +337,7 @@ class ArangoDatabase:
                             "entities",
                             "indicators",
                             "dfiq",
+                            "agent_personas",
                         ],
                     }
                 ],
@@ -491,22 +493,26 @@ class ArangoDatabase:
         # in links: link_to_acl() and link_to() UPSERT on exactly these keys,
         # and rely on the index to stop concurrent callers duplicating edges.
         self.ensure_unique_edge_indexes(strict=False)
+        self.ensure_unique_vertex_indexes(strict=False)
 
     UNIQUE_EDGE_INDEXES = {
         "acls": ("acls_from_to_unique", ["_from", "_to"]),
         "links": ("links_from_to_type_unique", ["_from", "_to", "type"]),
     }
 
-    def ensure_unique_edge_indexes(self, strict: bool = True) -> None:
-        """Creates the unique indexes that stop concurrent callers duplicating edges.
+    UNIQUE_VERTEX_INDEXES = {
+        "tasks": ("tasks_name_unique", ["name"]),
+        "agent_personas": ("agent_personas_name_unique", ["name"]),
+    }
 
-        Creation fails while duplicate edges already exist, which databases
-        written before these indexes can hold. Every process calls this on
-        connect, so with strict=False that failure is logged instead of
-        raised; migration 4 removes the duplicates and then calls it with
-        strict=True.
-        """
-        for collection, (name, fields) in self.UNIQUE_EDGE_INDEXES.items():
+    def _ensure_unique_indexes(
+        self,
+        indexes: dict[str, tuple[str, list[str]]],
+        *,
+        kind: str,
+        strict: bool,
+    ) -> None:
+        for collection, (name, fields) in indexes.items():
             try:
                 self.db.collection(collection).add_index(
                     {
@@ -521,10 +527,34 @@ class ArangoDatabase:
                 if strict or error.error_code != ARANGO_UNIQUE_CONSTRAINT_ERROR_CODE:
                     raise
                 logging.warning(
-                    f"Duplicate edges in {collection} prevent creating its unique "
+                    f"Duplicate {kind} in {collection} prevent creating its unique "
                     "index, so concurrent writes can still duplicate them. Run "
                     "the `migrate-arangodb` command to remove them."
                 )
+
+    def ensure_unique_edge_indexes(self, strict: bool = True) -> None:
+        """Creates the unique indexes that stop concurrent callers duplicating edges.
+
+        Creation fails while duplicate edges already exist, which databases
+        written before these indexes can hold. Every process calls this on
+        connect, so with strict=False that failure is logged instead of
+        raised; migration 4 removes the duplicates and then calls it with
+        strict=True.
+        """
+        self._ensure_unique_indexes(
+            self.UNIQUE_EDGE_INDEXES, kind="edges", strict=strict
+        )
+
+    def ensure_unique_vertex_indexes(self, strict: bool = True) -> None:
+        """Creates unique `name` indexes on `tasks` and `agent_personas`.
+
+        With strict=False on connect, pre-existing duplicate rows log a warning
+        instead of blocking startup; migration 5 removes duplicates and calls
+        this with strict=True.
+        """
+        self._ensure_unique_indexes(
+            self.UNIQUE_VERTEX_INDEXES, kind="documents", strict=strict
+        )
 
     def create_views(self):
         link_definitions: dict[str, dict[str, Any]] = {}
@@ -734,13 +764,20 @@ class ArangoYetiConnector(AbstractYetiConnector):
         newdoc = None
         if doc_id:
             document["_key"] = doc_id
-            if self._collection_name in ("acls", "links"):
-                job = async_col.update(document, return_new=True)
-            else:
-                job = async_col.update(document, return_new=True, merge=False)
-            while job.status() != "done":
-                time.sleep(ASYNC_JOB_WAIT_TIME)
-            newdoc = job.result()
+            try:
+                if self._collection_name in ("acls", "links"):
+                    job = async_col.update(document, return_new=True)
+                else:
+                    job = async_col.update(document, return_new=True, merge=False)
+                while job.status() != "done":
+                    time.sleep(ASYNC_JOB_WAIT_TIME)
+                newdoc = job.result()
+            except DocumentUpdateError as err:
+                if err.error_code == ARANGO_UNIQUE_CONSTRAINT_ERROR_CODE:
+                    raise errors.ObjectExistsError(
+                        f"Object already exists in {self._collection_name}"
+                    ) from err
+                raise
             newdoc = newdoc["new"]
         else:
             if self._collection_name == "observables":

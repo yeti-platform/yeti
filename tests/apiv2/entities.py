@@ -259,6 +259,17 @@ class EntityTest(unittest.TestCase):
         self.assertEqual(data["tagged"], 1)
         self.assertIn("hacker", data["tags"][self.entity1.extended_id], data)
 
+    def test_patch_entity_rename_collision_returns_409(self):
+        other = client.post(
+            "/api/v2/entities/",
+            json={"entity": {"name": "cozy-bear", "type": "threat-actor"}},
+        ).json()
+        response = client.patch(
+            f"/api/v2/entities/{other['id']}",
+            json={"entity": {"name": self.entity1.name, "type": "threat-actor"}},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+
     def test_search_entities_by_tag(self):
         response = client.post(
             "/api/v2/entities/search",
