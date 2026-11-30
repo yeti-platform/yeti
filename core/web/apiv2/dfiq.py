@@ -349,7 +349,12 @@ def patch(httpreq: Request, request: PatchDFIQRequest, id: str) -> dfiq.DFIQType
     updated_dfiq = db_dfiq.model_copy(
         update=update_data.model_dump(exclude={"id", "created", "acls", "root_type"})
     )
-    new = updated_dfiq.save()
+    try:
+        new = updated_dfiq.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"DFIQ {updated_dfiq.name} already exists"
+        )
     new.get_acls()
     audit.log_timeline(httpreq.state.username, new, old=db_dfiq)
     new.update_parents()

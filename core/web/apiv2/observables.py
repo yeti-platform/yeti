@@ -208,7 +208,13 @@ def patch(httpreq: Request, request: PatchObservableRequest, id) -> ObservableRe
         exclude_unset=True, exclude={"id", "acls", "root_type"}
     )
     updated_observable = db_observable.model_copy(update=update_data)
-    new = updated_observable.save()
+    try:
+        new = updated_observable.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Observable with value {updated_observable.value} already exists",
+        )
     new.get_acls()
     audit.log_timeline(httpreq.state.username, new, old=db_observable)
     return new

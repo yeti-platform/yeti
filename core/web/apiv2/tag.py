@@ -3,6 +3,7 @@ import datetime
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
+from core import errors
 from core.schemas.tag import DEFAULT_EXPIRATION, Tag
 
 
@@ -103,7 +104,12 @@ def update(tag_id: str, request: UpdateRequest) -> Tag:
     tag.produces = request.produces
     tag.replaces = request.replaces
     tag.default_expiration = request.default_expiration
-    tag = tag.save()
+    try:
+        tag = tag.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"Tag '{request.name}' already exists"
+        )
     return tag
 
 

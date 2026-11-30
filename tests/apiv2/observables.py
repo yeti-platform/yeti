@@ -135,6 +135,13 @@ class ObservableTest(unittest.TestCase):
         self.assertEqual(data["type"], "hostname")
         self.assertIn("tag1", [tag["name"] for tag in data["tags"]])
 
+        other = hostname.Hostname(value="other.example.com").save()
+        collision = client.patch(
+            f"/api/v2/observables/{other.id}",
+            json={"observable": {"value": "tomchop.com", "type": "hostname"}},
+        )
+        self.assertEqual(collision.status_code, 409, collision.text)
+
     def test_observable_search(self):
         hostname.Hostname(value="tomchop.me").save()
         hostname.Hostname(value="tomchop2.com").save()

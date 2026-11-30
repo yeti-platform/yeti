@@ -54,6 +54,11 @@ def require_permission(
         )
 
 
+_PATH_PREFIX_TO_COLLECTION = {
+    "agentpersonas": "agent_personas",
+}
+
+
 def permission_on_target(permission: roles.Permission):
     def decorator(func):
         @wraps(func)
@@ -61,11 +66,16 @@ def permission_on_target(permission: roles.Permission):
             if not RBAC_ENABLED or httpreq.state.user.admin:
                 return func(*args, httpreq=httpreq, **kwargs)
 
-            if extended_id := re.search(
-                f"/api/v2/(\\w+/{kwargs['id']})", httpreq.scope["path"]
+            extended_id = None
+            if match := re.search(
+                f"/api/v2/(\\w+)/({re.escape(str(kwargs['id']))})",
+                httpreq.scope["path"],
             ):
-                extended_id = extended_id.group(1)
-            if not httpreq.state.user.has_permissions(extended_id, permission):
+                prefix = _PATH_PREFIX_TO_COLLECTION.get(match.group(1), match.group(1))
+                extended_id = f"{prefix}/{match.group(2)}"
+            if not extended_id or not httpreq.state.user.has_permissions(
+                extended_id, permission
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=f"Forbidden: missing privileges {permission} on target",
@@ -87,7 +97,9 @@ def permission_on_ids(permission: roles.Permission):
 
             prefix_match = re.search(r"/api/v2/(\w+)", httpreq.scope["path"])
             assert prefix_match is not None
-            prefix = prefix_match.group(1)
+            prefix = _PATH_PREFIX_TO_COLLECTION.get(
+                prefix_match.group(1), prefix_match.group(1)
+            )
             for id in ids:
                 extended_id = f"{prefix}/{id}"
                 if not httpreq.state.user.has_permissions(extended_id, permission):

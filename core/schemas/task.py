@@ -178,7 +178,9 @@ class Task(YetiModel, database_arango.ArangoYetiConnector):
         # the row it would insert cannot disagree.
         args = {"name": insert_doc["name"], "insert_doc": insert_doc}
         result = list(
-            database_arango.execute_aql_with_conflict_retry(cls._db, aql, args)
+            database_arango.execute_aql_with_conflict_retry(
+                cls._db, aql, args, retry_on_unique_violation=True
+            )
         )[0]
         document = result["new"]
         document["__id"] = document.pop("_key")

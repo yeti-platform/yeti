@@ -91,7 +91,7 @@ class RoleRelationship(BaseModel, database_arango.ArangoYetiConnector):
         cls, user, target_id: str, permission: roles.Permission | roles.Role
     ) -> bool:
         acl_acl = """
-         WITH observables, entities, dfiq, indicators
+         WITH observables, entities, dfiq, indicators, groups, agent_personas, users
         FOR v, e, p IN 1..2 outbound @user_extended_id acls
           OPTIONS { uniqueVertices: "path" }
         FILTER e.target == @target_id
