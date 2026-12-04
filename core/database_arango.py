@@ -714,11 +714,11 @@ class ArangoYetiConnector(AbstractYetiConnector):
         # YetiModel (see core.schemas.model), so at runtime `self`/`cls` carry
         # the model surface below. It is declared here (type-check time only) as
         # the mirror of the TYPE_CHECKING block in YetiBaseModel, which declares
-        # the connector methods for the model side. `id` is declared as a
-        # property (not a bare annotation) so it is not mistaken for a required
-        # pydantic field. `type` is deliberately not declared here: it is a
-        # per-subclass Literal field, and a generic `str` would break the
-        # Literal-keyed lookups elsewhere.
+        # the connector methods for the model side. `id` and `model_fields_set`
+        # are declared as properties (not bare annotations) so they are not
+        # mistaken for required pydantic fields. `type` is deliberately not
+        # declared here: it is a per-subclass Literal field, and a generic `str`
+        # would break the Literal-keyed lookups elsewhere.
         _type_filter: ClassVar[str]
         _text_indexes: ClassVar[list[dict[str, Any]]]
         _exclude_overwrite: list[str]
@@ -729,6 +729,9 @@ class ArangoYetiConnector(AbstractYetiConnector):
         def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]: ...
 
         def model_dump_json(self, *args: Any, **kwargs: Any) -> str: ...
+
+        @property
+        def model_fields_set(self) -> set[str]: ...
 
     def __init__(self):
         self._arango_id = None
@@ -844,10 +847,13 @@ class ArangoYetiConnector(AbstractYetiConnector):
                     f"Object already exists in {self._collection_name}"
                 )
             fields = exclude_overwrite + self._exclude_overwrite
-            return (
-                self._update(self.model_dump_json(exclude=fields)),
-                message.EventType.update,
+            keep = {"id", "type", "name", "value", "username"} | self.model_fields_set
+            full = json.loads(self.model_dump_json(exclude=fields))
+            changed = json.loads(
+                self.model_dump_json(exclude=fields, exclude_defaults=True)
             )
+            data = {k: v for k, v in full.items() if k in changed or k in keep}
+            return (self._update(json.dumps(data)), message.EventType.update)
 
         # Publishing stays out of the retried block so a retry cannot emit the
         # event twice.
