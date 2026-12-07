@@ -1,5 +1,6 @@
 import os
 import tempfile
+import uuid
 from io import BytesIO
 from pathlib import Path
 from typing import cast
@@ -142,11 +143,14 @@ def new_from_yaml(httpreq: Request, request: NewDFIQRequest) -> dfiq.DFIQTypes:
             detail=f"DFIQ with id {new.dfiq_id} already exists",
         )
 
-    if dfiq.DFIQBase.find(uuid=new.uuid):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"DFIQ with uuid {new.uuid} already exists",
-        )
+    if new.uuid:
+        if dfiq.DFIQBase.find(uuid=new.uuid):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"DFIQ with uuid {new.uuid} already exists",
+            )
+    else:
+        new.uuid = str(uuid.uuid4())
 
     intended_parents = []
 
@@ -345,6 +349,8 @@ def patch(httpreq: Request, request: PatchDFIQRequest, id: str) -> dfiq.DFIQType
             status_code=400,
             detail=f"DFIQ type mismatch: {db_dfiq.type} != {update_data.type}",
         )
+    if not update_data.uuid:
+        update_data.uuid = db_dfiq.uuid
     db_dfiq.get_acls()
     updated_dfiq = db_dfiq.model_copy(
         update=update_data.model_dump(exclude={"id", "created", "acls", "root_type"})
