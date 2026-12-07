@@ -233,11 +233,64 @@ def migration_4():
     db.ensure_unique_edge_indexes(strict=True)
 
 
+def _dedupe_vertices(db, collection: str, keys: list[str]) -> int:
+    """Collapses duplicate documents sharing `keys` into the newest one and
+    removes any incident `acls` / `links` edges on the discarded keys."""
+    group_key = ", ".join(f"doc.{key}" for key in keys)
+    groups = db.db.aql.execute(
+        f"""
+        FOR doc IN {collection}
+          COLLECT k = [{group_key}] INTO docs = doc
+          FILTER LENGTH(docs) > 1
+          RETURN (
+            FOR d IN docs
+              SORT d.modified DESC, d.last_run DESC, TO_NUMBER(d._key) DESC
+              RETURN d
+          )
+        """
+    )
+    vertex_collection = db.db.collection(collection)
+    removed_ids: list[str] = []
+    removed_keys: list[dict[str, str]] = []
+    for docs in groups:
+        for dup in docs[1:]:
+            removed_keys.append({"_key": dup["_key"]})
+            removed_ids.append(dup["_id"])
+    if removed_keys:
+        vertex_collection.delete_many(removed_keys)
+        for edge_col in ("acls", "links"):
+            if db.db.has_collection(edge_col):
+                db.db.aql.execute(
+                    f"""
+                    FOR e IN {edge_col}
+                      FILTER e._from IN @ids OR e._to IN @ids
+                      REMOVE e IN {edge_col}
+                    """,
+                    bind_vars={"ids": removed_ids},
+                )
+    return len(removed_keys)
+
+
+def migration_5():
+    """Removes duplicate `tasks` and `agent_personas` rows by `name`, then adds
+    unique `name` indexes on both collections."""
+    db = ArangoDatabase()
+    db.connect(check_db_sync=False)
+    removed_tasks = _dedupe_vertices(db, "tasks", ["name"])
+    removed_personas = _dedupe_vertices(db, "agent_personas", ["name"])
+    logging.info(
+        f"Removed {removed_tasks} duplicate tasks and {removed_personas} "
+        "duplicate agent personas."
+    )
+    db.ensure_unique_vertex_indexes(strict=True)
+
+
 ArangoMigrationManager.register_migration(migration_0)
 ArangoMigrationManager.register_migration(migration_1)
 ArangoMigrationManager.register_migration(migration_2)
 ArangoMigrationManager.register_migration(migration_3)
 ArangoMigrationManager.register_migration(migration_4)
+ArangoMigrationManager.register_migration(migration_5)
 
 if __name__ == "__main__":
     migration_manager = ArangoMigrationManager()

@@ -75,13 +75,25 @@ class AgentPersonaTest(unittest.TestCase):
 
     def test_patch_updates_the_instruction(self) -> None:
         created = client.post(
-            "/api/v2/agentpersonas/", json=persona_payload("analyst")
+            "/api/v2/agentpersonas/",
+            json=persona_payload(
+                "analyst",
+                description="Keep this description",
+                enabled=False,
+            ),
         ).json()
-        updated = dict(created)
-        updated["instruction"] = "A completely different set of standing instructions."
+        other = client.post(
+            "/api/v2/agentpersonas/", json=persona_payload("taken-name")
+        ).json()
 
         response = client.patch(
-            f"/api/v2/agentpersonas/{created['id']}", json={"persona": updated}
+            f"/api/v2/agentpersonas/{created['id']}",
+            json={
+                "persona": {
+                    "name": "analyst",
+                    "instruction": "A completely different set of standing instructions.",
+                }
+            },
         )
 
         self.assertEqual(response.status_code, 200, response.text)
@@ -89,6 +101,19 @@ class AgentPersonaTest(unittest.TestCase):
             response.json()["instruction"],
             "A completely different set of standing instructions.",
         )
+        self.assertEqual(response.json()["description"], "Keep this description")
+        self.assertFalse(response.json()["enabled"])
+
+        collision = client.patch(
+            f"/api/v2/agentpersonas/{created['id']}",
+            json={
+                "persona": {
+                    "name": other["name"],
+                    "instruction": "A completely different set of standing instructions.",
+                }
+            },
+        )
+        self.assertEqual(collision.status_code, 409, collision.text)
 
     def test_only_one_persona_is_default(self) -> None:
         """Enforced against the personas themselves rather than a separate
@@ -227,6 +252,57 @@ class AgentPersonaRbacTest(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 403, response.text)
+
+    def test_owner_can_read_patch_and_delete_persona_under_rbac(self) -> None:
+        writer = user.UserSensitive(
+            username="writer", global_role=roles.Role.WRITER
+        ).save()
+        writer_key = writer.create_api_key("default")
+        writer_token = client.post(
+            "/api/v2/auth/api-token", headers={"x-yeti-apikey": writer_key}
+        ).json()["access_token"]
+        writer_headers = {"Authorization": f"Bearer {writer_token}"}
+        reader_headers = {"Authorization": f"Bearer {self.reader_token}"}
+
+        created = client.post(
+            "/api/v2/agentpersonas/",
+            json=persona_payload("owned-persona"),
+            headers=writer_headers,
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        pid = created.json()["id"]
+
+        # Unshared user cannot read/patch/delete
+        self.assertEqual(
+            client.get(
+                f"/api/v2/agentpersonas/{pid}", headers=reader_headers
+            ).status_code,
+            403,
+        )
+        # Owner can read, patch, and delete via /api/v2/agentpersonas/{id}
+        self.assertEqual(
+            client.get(
+                f"/api/v2/agentpersonas/{pid}", headers=writer_headers
+            ).status_code,
+            200,
+        )
+        patched = client.patch(
+            f"/api/v2/agentpersonas/{pid}",
+            json={
+                "persona": {
+                    "name": "owned-persona",
+                    "instruction": "Updated standing instructions for owner",
+                }
+            },
+            headers=writer_headers,
+        )
+        self.assertEqual(patched.status_code, 200, patched.text)
+        self.assertEqual(
+            client.delete(
+                f"/api/v2/agentpersonas/{pid}", headers=writer_headers
+            ).status_code,
+            200,
+        )
 
 
 if __name__ == "__main__":

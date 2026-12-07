@@ -124,7 +124,13 @@ def patch(httpreq: Request, request: PatchEntityRequest, id: str) -> EntityRespo
         exclude_unset=True, exclude={"id", "acls", "root_type"}
     )
     updated_entity = db_entity.model_copy(update=update_data)
-    new = updated_entity.save()
+    try:
+        new = updated_entity.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Entity {updated_entity.name} ({updated_entity.type}) already exists",
+        )
     audit.log_timeline(httpreq.state.username, new, old=db_entity)
     return new
 

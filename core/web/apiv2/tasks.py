@@ -170,7 +170,13 @@ def patch_export(
             status_code=409,
             detail=f"ExportTask {updated_export.name} conflicts with an existing export name or output file",
         )
-    new = updated_export.save()
+    try:
+        new = updated_export.save()
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409,
+            detail=f"ExportTask {updated_export.name} conflicts with an existing export name or output file",
+        )
     return new
 
 
