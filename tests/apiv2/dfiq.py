@@ -706,3 +706,45 @@ class DFIQTest(unittest.TestCase):
         self.assertEqual(len(data["dfiq"]), 1)
         self.assertEqual(data["total"], 1)
         self.assertEqual(data["dfiq"][0]["name"], "scenario1")
+
+    def test_new_dfiq_without_uuid(self):
+        first = client.post(
+            "/api/v2/dfiq/from_yaml",
+            json={
+                "dfiq_yaml": "name: scenario_a\ntype: scenario\ndescription: a\nid: S1011\ndfiq_version: 1.1.0\n"
+            },
+        )
+        self.assertEqual(first.status_code, 200, first.json())
+        second = client.post(
+            "/api/v2/dfiq/from_yaml",
+            json={
+                "dfiq_yaml": "name: scenario_b\ntype: scenario\ndescription: b\nid: S1012\ndfiq_version: 1.1.0\n"
+            },
+        )
+        self.assertEqual(second.status_code, 200, second.json())
+        first_uuid = first.json()["uuid"]
+        second_uuid = second.json()["uuid"]
+        self.assertIsNotNone(first_uuid)
+        self.assertIsNotNone(second_uuid)
+        self.assertNotEqual(first_uuid, second_uuid)
+        self.assertIn(first_uuid, first.json()["dfiq_yaml"])
+
+    def test_patch_dfiq_without_uuid_preserves_uuid(self):
+        created = client.post(
+            "/api/v2/dfiq/from_yaml",
+            json={
+                "dfiq_yaml": "name: scenario_c\ntype: scenario\ndescription: before\nid: S1013\ndfiq_version: 1.1.0\n"
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.json())
+        orig = created.json()
+
+        patched = client.patch(
+            f"/api/v2/dfiq/{orig['id']}",
+            json={
+                "dfiq_yaml": "name: scenario_c\ntype: scenario\ndescription: after\nid: S1013\ndfiq_version: 1.1.0\n"
+            },
+        )
+        self.assertEqual(patched.status_code, 200, patched.json())
+        self.assertEqual(patched.json()["uuid"], orig["uuid"])
+        self.assertEqual(patched.json()["description"], "after")
