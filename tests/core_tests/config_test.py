@@ -132,9 +132,14 @@ class RedisUrlConfigTest(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(cfg.redis_url(), "redis://redis/")
 
-    def test_numeric_password_coerced_by_config(self) -> None:
-        cfg = self._make_config()
-        for raw_password in ("123456", "0"):
+    def test_numeric_and_boolean_passwords_preserved_verbatim(self) -> None:
+        for raw_password in ("001234", "0", "false", "true", "yes", "on", "off"):
+            cfg = self._make_config(
+                f"[redis]\nhost = redis\npassword = {raw_password}\n"
+            )
+            with mock.patch.dict(os.environ, _clean_redis_env(), clear=True):
+                self.assertEqual(cfg.redis_url(), f"redis://:{raw_password}@redis/")
+
             env = _clean_redis_env() | {
                 "YETI_REDIS_HOST": "redis",
                 "YETI_REDIS_PASSWORD": raw_password,
@@ -142,18 +147,24 @@ class RedisUrlConfigTest(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True):
                 self.assertEqual(cfg.redis_url(), f"redis://:{raw_password}@redis/")
 
-    def test_reads_from_config_file_and_env_overrides(self) -> None:
+        # Non-raw Config.get() keeps its existing int/bool coercion behavior.
+        cfg = self._make_config("[redis]\nport = 6379\n[auth]\nenabled = true\n")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIs(cfg.get("auth", "enabled"), True)
+            self.assertEqual(cfg.get("redis", "port"), 6379)
+
+    def test_reads_from_config_file_with_percent_and_env_overrides(self) -> None:
         cfg = self._make_config(
             "[redis]\n"
             "host = redis.local\n"
             "port = 6381\n"
             "username = yeti\n"
-            "password = filepass\n"
+            "password = file%pass@1\n"
             "database = 3\n"
         )
         with mock.patch.dict(os.environ, _clean_redis_env(), clear=True):
             self.assertEqual(
-                cfg.redis_url(), "redis://yeti:filepass@redis.local:6381/3"
+                cfg.redis_url(), "redis://yeti:file%25pass%401@redis.local:6381/3"
             )
 
         env = _clean_redis_env() | {"YETI_REDIS_PASSWORD": "envpass"}
