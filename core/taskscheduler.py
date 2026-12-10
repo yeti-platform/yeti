@@ -55,7 +55,7 @@ def get_plugins_list(task_class: type[Task] = Task) -> set[str]:
 
 app = Celery(
     "tasks",
-    broker=f"redis://{yeti_config.get('redis', 'host')}/",
+    broker=yeti_config.redis_url(),
     worker_pool_restarts=True,
     imports=get_plugins_list(),
 )
