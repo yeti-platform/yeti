@@ -15,9 +15,7 @@ class EventsTest(unittest.TestCase):
     def setUp(self) -> None:
         database_arango.db.connect(database="yeti_test")
         database_arango.db.clear()
-        self.redis_client = redis.from_url(
-            f"redis://{yeti_config.get('redis', 'host')}/"
-        )
+        self.redis_client = redis.from_url(yeti_config.redis_url())
         self.redis_client.delete("events")
 
     def tearDown(self) -> None:
@@ -200,9 +198,7 @@ class AgentPersonaEventsTest(unittest.TestCase):
     def setUp(self) -> None:
         database_arango.db.connect(database="yeti_test")
         database_arango.db.clear()
-        self.redis_client = redis.from_url(
-            f"redis://{yeti_config.get('redis', 'host')}/"
-        )
+        self.redis_client = redis.from_url(yeti_config.redis_url())
         self.redis_client.delete("events")
 
     def tearDown(self) -> None:
@@ -245,9 +241,7 @@ class AclEventsTest(unittest.TestCase):
     def setUp(self) -> None:
         database_arango.db.connect(database="yeti_test")
         database_arango.db.clear()
-        self.redis_client = redis.from_url(
-            f"redis://{yeti_config.get('redis', 'host')}/"
-        )
+        self.redis_client = redis.from_url(yeti_config.redis_url())
         self.user = user.User(username="tomchop").save()
         self.group = rbac.Group(name="analysts").save()
         self.redis_client.delete("events")
@@ -305,9 +299,7 @@ class UserEventsSecurityTest(unittest.TestCase):
     def setUp(self) -> None:
         database_arango.db.connect(database="yeti_test")
         database_arango.db.clear()
-        self.redis_client = redis.from_url(
-            f"redis://{yeti_config.get('redis', 'host')}/"
-        )
+        self.redis_client = redis.from_url(yeti_config.redis_url())
         self.redis_client.delete("events")
 
     def tearDown(self) -> None:

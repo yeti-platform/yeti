@@ -163,7 +163,7 @@ class Worker(multiprocessing.Process):
         self.stop_event = multiprocessing.Event()
         exchange = Exchange(queue, type="direct")
         queues = [Queue(queue, exchange, routing_key=queue)]
-        broker = f"redis://{yeti_config.get('redis', 'host')}/"
+        broker = yeti_config.redis_url()
         self._connection = Connection(broker, heartbeat=4)
         self._connection.connect()
         self._worker = EventConsumer(self.stop_event, self._connection, queues)

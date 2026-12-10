@@ -128,10 +128,13 @@ default_acls = All users
 ##
 ## Use these settings to configure how to connect to your redis server.
 ## All settings are optional, with default values being the one in the comment.
+## If you do not specify a username and password, there will be no authentication.
 ##
 
 # host = redis
 # port = 6379
+# username =
+# password =
 # database = 0
 # tls = ok
 

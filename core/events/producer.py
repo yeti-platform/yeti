@@ -39,11 +39,10 @@ class EventProducer:
                 f"events.keep_ratio <{self._keep_ratio}> is invalid. Must be > 0 and < 1 fallback to 0.9"
             )
         try:
-            self.conn = Connection(f"redis://{yeti_config.get('redis', 'host')}/")
+            redis_url = yeti_config.redis_url()
+            self.conn = Connection(redis_url)
             self.channel = self.conn.channel()
-            self._redis_client = redis.from_url(
-                f"redis://{yeti_config.get('redis', 'host')}/"
-            )
+            self._redis_client = redis.from_url(redis_url)
             self.create_event_producer()
             self.create_log_producer()
         except Exception as e:

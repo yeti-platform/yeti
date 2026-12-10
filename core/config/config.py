@@ -1,5 +1,6 @@
 import os
 from configparser import ConfigParser
+from urllib.parse import quote
 
 from core.constants import YETI_ROOT
 
@@ -69,6 +70,39 @@ class Config:
         ):
             return self[section][key]
         return default
+
+    def redis_url(self) -> str:
+        """Builds a Redis connection URL from the [redis] configuration."""
+        host = str(self.get("redis", "host") or "redis")
+        port = self.get("redis", "port")
+        database = self.get("redis", "database")
+        username = self.get("redis", "username")
+        password = self.get("redis", "password")
+
+        has_port = (
+            ":" in host.rsplit("]", 1)[-1] if host.startswith("[") else ":" in host
+        )
+        netloc = (
+            f"{host}:{port}"
+            if port is not None and str(port) != "" and not has_port
+            else host
+        )
+
+        user_set = username is not None and str(username) != ""
+        pass_set = password is not None and str(password) != ""
+        if user_set and pass_set:
+            auth = f"{quote(str(username), safe='')}:{quote(str(password), safe='')}@"
+        elif pass_set:
+            auth = f":{quote(str(password), safe='')}@"
+        elif user_set:
+            auth = f"{quote(str(username), safe='')}@"
+        else:
+            auth = ""
+
+        db_path = (
+            f"/{database}" if database is not None and str(database) != "" else "/"
+        )
+        return f"redis://{auth}{netloc}{db_path}"
 
 
 yeti_config = Config()
