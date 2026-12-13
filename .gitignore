@@ -72,4 +72,4 @@ vagrant
 venv*
 *extras/docker/dev/data/*
 extras/docker/dev/docker-compose.yaml
-celerybeat-schedule.db
+celerybeat-schedule*
