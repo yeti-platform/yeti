@@ -245,6 +245,32 @@ class IndicatorTest(unittest.TestCase):
         self.assertEqual(data["indicators"][0]["name"], "hex")
         self.assertEqual(data["indicators"][0]["type"], "regex")
 
+    def test_search_indicators_by_relevant_tag_pattern(self):
+        self.indicator1.relevant_tags = ["Emotet", "loader", "Café"]
+        self.indicator1.save()
+        self.indicator2.relevant_tags = ["ransomware"]
+        self.indicator2.save()
+        time.sleep(1)
+
+        cases = (
+            ("relevant_tags__any", ["%LOAD%"], {"hex"}),
+            ("relevant_tags__any", ["%emo%", "%ransom%"], {"hex", "localhost"}),
+            ("relevant_tags__all", ["%emo%", "%load%"], {"hex"}),
+            ("relevant_tags__all", ["%emo%", "%ransom%"], set()),
+            ("relevant_tags__any", ["emotet"], {"hex"}),
+            ("relevant_tags__any", ["%CAFÉ%"], {"hex"}),
+            ("relevant_tags", ["load"], set()),
+            ("relevant_tags", ["loader", "ransomware"], {"hex", "localhost"}),
+        )
+        for key, value, expected in cases:
+            with self.subTest(key=key, value=value):
+                response = client.post(
+                    "/api/v2/indicators/search", json={"query": {key: value}}
+                )
+                data = response.json()
+                self.assertEqual(response.status_code, 200, data)
+                self.assertEqual({i["name"] for i in data["indicators"]}, expected)
+
     def test_search_indicators_subfields(self):
         response = client.post(
             "/api/v2/indicators/search",

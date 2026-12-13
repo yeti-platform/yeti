@@ -114,6 +114,19 @@ class EntityTest(unittest.TestCase):
         self.assertEqual(total, 1)
         self.assertEqual(entities[0], self.ta1)
 
+    def test_filter_entities_tag_patterns_without_view(self):
+        """wildcard=False reads the collection instead of the search view."""
+        self.ta1.tag(["loader", "banker"])
+        for query, expected in (
+            ({"tags__any": ["%LOAD%", "%nomatch%"]}, 1),
+            ({"tags__all": ["%load%", "%bank%"]}, 1),
+            ({"tags__all": ["%load%", "%nomatch%"]}, 0),
+            ({"aliases__any": ["%nomatch%"]}, 0),
+        ):
+            with self.subTest(query=query):
+                _, total = Entity.filter(query, wildcard=False)
+                self.assertEqual(total, expected)
+
     def test_filter_entities_contain_lowercase(self):
         time.sleep(0.5)  # wait for views to catch up
         entities, total = Entity.filter({"name": "apt"})
