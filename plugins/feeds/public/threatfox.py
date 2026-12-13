@@ -5,8 +5,18 @@ import pandas as pd
 
 from core import taskmanager
 from core.schemas import task
-from core.schemas.observables import hostname, ipv4, url
+from core.schemas.observables import hostname, ipv4, md5, sha1, sha256, url
 from plugins.feeds.public import abusech
+
+# The observable for each ioc_type of the export; other types are skipped.
+OBSERVABLES = {
+    "domain": hostname.Hostname,
+    "ip:port": ipv4.IPv4,
+    "md5_hash": md5.MD5,
+    "sha1_hash": sha1.SHA1,
+    "sha256_hash": sha256.SHA256,
+    "url": url.Url,
+}
 
 
 class ThreatFox(task.FeedTask):
@@ -82,20 +92,12 @@ class ThreatFox(task.FeedTask):
         if confidence_level:
             context["confidence_level"] = confidence_level
 
-        value = None
-        obs = None
-
-        if ioc_type in ["url", "ip", "domain"]:
-            if ioc_type == "ip":
-                value, port = ioc_value.split(":")
+        if ioc_type in OBSERVABLES:
+            value = ioc_value
+            if ioc_type == "ip:port":
+                value, port = ioc_value.rsplit(":", 1)
                 context["port"] = port
-                obs = ipv4.IPv4(value=value).save()
-            elif ioc_type == "domain":
-                value = ioc_value
-                obs = hostname.Hostname(value=value).save()
-            else:
-                value = ioc_value
-                obs = url.Url(value=value).save()
+            obs = OBSERVABLES[ioc_type](value=value).save()
             obs.add_context(self.name, context)
             if malware_alias:
                 tags.extend(malware_alias.split(","))
