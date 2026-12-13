@@ -39,7 +39,6 @@ class SSLBlackListCerts(task.FeedTask):
                 quoting=0,
                 skipinitialspace=True,
                 parse_dates=["Listingdate"],
-                header=8,
             )
             df.ffill(inplace=True)
             df = self._filter_observables_by_time(df, "Listingdate")

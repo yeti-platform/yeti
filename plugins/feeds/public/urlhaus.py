@@ -46,7 +46,6 @@ class UrlHaus(task.FeedTask):
                 quoting=1,
                 skipinitialspace=True,
                 parse_dates=["dateadded", "last_online"],
-                header=0,
             )
             df = self._filter_observables_by_time(df, "dateadded")
             df["last_online"] = df["last_online"].replace(pd.NaT, False)
