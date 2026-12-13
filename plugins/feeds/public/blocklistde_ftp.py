@@ -3,7 +3,7 @@ from typing import ClassVar
 
 from core import taskmanager
 from core.schemas import task
-from core.schemas.observables import ipv4
+from plugins.feeds.public import blocklistde
 
 
 class BlocklistdeFTP(task.FeedTask):
@@ -22,14 +22,7 @@ class BlocklistdeFTP(task.FeedTask):
                 self.analyze(item)
 
     def analyze(self, item):
-        ip_str = item.strip()
-
-        context = {"source": self.name}
-
-        if ip_str:
-            obs = ipv4.IPv4(value=ip_str).save()
-            obs.add_context(self.name, context)
-            obs.tag(["blocklist", "ftp"])
+        blocklistde.save_address(self, item, ["blocklist", "ftp"])
 
 
 taskmanager.TaskManager.register_task(BlocklistdeFTP)
