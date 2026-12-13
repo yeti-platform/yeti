@@ -32,7 +32,6 @@ class SSLBlackListIP(task.FeedTask):
                 quoting=0,
                 skipinitialspace=True,
                 parse_dates=["Firstseen"],
-                header=8,
             )
             df.ffill(inplace=True)
             df = self._filter_observables_by_time(df, "Firstseen")
