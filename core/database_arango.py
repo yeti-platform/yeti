@@ -1437,6 +1437,34 @@ class ArangoYetiConnector(AbstractYetiConnector):
             elif key.endswith("__in"):  # o.value is in [1, 2, 3]
                 conditions.append(f"o.@arg{i}_key IN @arg{i}_value")
                 aql_args[f"arg{i}_key"] = key[:-4]
+            elif key.endswith(("__any", "__all")):
+                # LIKE patterns for a list field such as tags: any (or all) of them
+                # have to match one of its elements, whatever the case.
+                patterns = value if isinstance(value, list) else [str(value)]
+                if not patterns:
+                    del aql_args[f"arg{i}_value"]
+                    continue
+                aql_args[f"arg{i}_value"] = patterns
+                field, _, mode = key.rpartition("__")
+                if field == "tags":
+                    attribute = "o.tags.name" if using_view else "o.tags[*].name"
+                else:
+                    attribute = f"o.@arg{i}_key"
+                    aql_args[f"arg{i}_key"] = field
+                matches = []
+                for j in range(len(patterns)):
+                    pattern = f"@arg{i}_value[{j}]"
+                    if using_view:
+                        # The norm analyzer gives the pattern the form of the indexed value.
+                        matches.append(
+                            f"ANALYZER(LIKE({attribute}, TOKENS({pattern}, 'norm')[0]), 'norm')"
+                        )
+                    else:
+                        matches.append(
+                            f"LENGTH(FOR e IN TO_ARRAY({attribute}) FILTER LIKE(e, {pattern}, true) LIMIT 1 RETURN 1) > 0"
+                        )
+                joiner = " OR " if mode == "any" else " AND "
+                conditions.append(f"({joiner.join(matches)})")
             elif key in {"labels", "relevant_tags"}:
                 conditions.append(f"o.@arg{i}_key IN @arg{i}_value")
                 aql_args[f"arg{i}_key"] = key

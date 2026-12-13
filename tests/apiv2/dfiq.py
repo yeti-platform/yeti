@@ -28,6 +28,35 @@ class DFIQTest(unittest.TestCase):
         ).json()
         client.headers = {"Authorization": "Bearer " + token_data["access_token"]}
 
+    def test_search_dfiq_by_tag_pattern(self) -> None:
+        for number, (name, tags) in enumerate(
+            (("web", ["Web Browser", "Windows"]), ("usb", ["USB"]), ("untagged", None))
+        ):
+            dfiq.DFIQScenario(
+                name=name,
+                uuid=f"00000000-0000-4000-8000-00000000010{number}",
+                dfiq_id=f"S200{number}",
+                dfiq_tags=tags,
+                dfiq_version="1.0.0",
+                description="desc",
+                dfiq_yaml="mock",
+            ).save()
+
+        cases = (
+            ("dfiq_tags__any", ["%browser%", "%usb%"], {"web", "usb"}),
+            ("dfiq_tags__all", ["%browser%", "win%"], {"web"}),
+            ("dfiq_tags__all", ["%browser%", "%usb%"], set()),
+            ("dfiq_tags__any", ["web browser"], {"web"}),
+        )
+        for key, value, expected in cases:
+            with self.subTest(key=key, value=value):
+                response = client.post(
+                    "/api/v2/dfiq/search", json={"query": {key: value}}
+                )
+                data = response.json()
+                self.assertEqual(response.status_code, 200, data)
+                self.assertEqual({o["name"] for o in data["dfiq"]}, expected)
+
     def test_config(self) -> None:
         dfiq.DFIQFacet(
             name="mock_facet",

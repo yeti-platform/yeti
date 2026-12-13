@@ -281,6 +281,67 @@ class EntityTest(unittest.TestCase):
         self.assertEqual(data["entities"][0]["name"], "ta1")
         self.assertEqual(data["entities"][0]["type"], "threat-actor")
 
+    def test_search_entities_by_tag_pattern(self):
+        """`tags__any` and `tags__all` take LIKE patterns, matched tag by tag."""
+        for name, tags in (
+            ("emotet", ["banker", "loader"]),
+            ("redline", ["stealer"]),
+            ("rclone", ["exfiltration"]),
+            ("njrat", ["rat"]),
+            ("snake", ["a_b"]),
+            ("camel", ["axb"]),
+        ):
+            entity.Malware(name=name).save().tag(tags)
+        time.sleep(0.5)
+
+        everything = {"ta1", "bears", "emotet", "redline", "rclone", "njrat"}
+        everything |= {"snake", "camel"}
+        cases = (
+            ("tags__any", ["%load%"], {"emotet"}),
+            ("tags__any", ["%LOAD%"], {"emotet"}),
+            ("tags__any", ["%bank%", "%steal%"], {"emotet", "redline"}),
+            ("tags__all", ["%bank%", "%load%"], {"emotet"}),
+            ("tags__all", ["%bank%", "%steal%"], set()),
+            ("tags__any", ["%rat%"], {"njrat", "rclone"}),
+            ("tags__any", ["rat"], {"njrat"}),
+            ("tags__any", ["load%"], {"emotet"}),
+            ("tags__any", ["%a\\_b%"], {"snake"}),
+            ("tags__any", "%load%", {"emotet"}),
+            ("tags__any", ["%nomatch%"], set()),
+            ("tags__any", [], everything),
+            ("tags__all", [], everything),
+        )
+        for key, value, expected in cases:
+            with self.subTest(key=key, value=value):
+                response = client.post(
+                    "/api/v2/entities/search", json={"query": {key: value}}
+                )
+                data = response.json()
+                self.assertEqual(response.status_code, 200, data)
+                self.assertEqual({e["name"] for e in data["entities"]}, expected)
+                self.assertEqual(data["total"], len(expected))
+
+    def test_search_entities_combines_tag_patterns(self):
+        """The patterns narrow the other conditions of the query."""
+        entity.Malware(name="emotet", family="trojan").save().tag(["banker"])
+        entity.Malware(name="dridex", family="trojan").save().tag(["banker", "old"])
+        time.sleep(0.5)
+        response = client.post(
+            "/api/v2/entities/search",
+            json={
+                "query": {
+                    "name": "e",
+                    "family~": "TROJ",
+                    "tags__any": ["%bank%"],
+                    "tags__all": ["%old%"],
+                },
+                "type": "malware",
+            },
+        )
+        data = response.json()
+        self.assertEqual(response.status_code, 200, data)
+        self.assertEqual([e["name"] for e in data["entities"]], ["dridex"])
+
     def test_search_entities_unfiltered_total(self):
         """An empty query (the UI's list page, with link counts) returns the
         collection count as total, with and without a page offset."""
