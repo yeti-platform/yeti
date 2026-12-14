@@ -65,6 +65,24 @@ class YaraIndicatorTest(unittest.TestCase):
 
         self.assertIsNotNone(Yara.find(name="imphash_rule"))
 
+    def test_import_bulk_rules_keeps_fields_set_since(self):
+        """Tests that re-importing a rule, as the YARA feeds do, keeps fields set since."""
+        rule = 'rule zz_rule { meta: description = "From the feed." condition: true }'
+        Yara.import_bulk_rules(rule)
+        yara = Yara.find(name="zz_rule")
+        assert yara is not None
+        yara.relevant_tags = ["analyst-tag"]
+        yara.kill_chain_phases = ["mitre-attack:execution"]
+        yara.save()
+
+        Yara.import_bulk_rules(rule)
+
+        yara = Yara.find(name="zz_rule")
+        assert yara is not None
+        self.assertEqual(yara.relevant_tags, ["analyst-tag"])
+        self.assertEqual(yara.kill_chain_phases, ["mitre-attack:execution"])
+        self.assertEqual(yara.description, "From the feed.")
+
     def test_dependency_calculation(self):
         Yara(
             pattern="rule dep0 { condition: true }",

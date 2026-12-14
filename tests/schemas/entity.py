@@ -151,6 +151,42 @@ class EntityTest(unittest.TestCase):
         self.assertEqual(psexec_tool.type, "tool")
         self.assertEqual(psexec_ap.type, "attack-pattern")
 
+    def test_upsert_keeps_unset_fields(self):
+        """Tests that saving a new entity with an existing name keeps the fields it was not given."""
+        Tool(
+            name="adfind",
+            description="Set by an analyst.",
+            kill_chain_phases=["mitre-attack:discovery"],
+        ).save()
+        result = Tool(name="adfind", aliases=["adfind.exe"]).save()
+        self.assertEqual(result.description, "Set by an analyst.")
+        self.assertEqual(result.kill_chain_phases, ["mitre-attack:discovery"])
+        self.assertEqual(result.aliases, ["adfind.exe"])
+
+    def test_upsert_writes_explicit_default_values(self):
+        """Tests that a value passed explicitly is written, even when it is the default."""
+        Tool(name="adfind", description="Set by an analyst.").save()
+        result = Tool(name="adfind", description="").save()
+        self.assertEqual(result.description, "")
+
+    def test_upsert_writes_fields_changed_in_place(self):
+        """Tests that a field changed in place, not assigned, is written."""
+        Tool(name="adfind").save()
+        tool = Tool(name="adfind")
+        tool.aliases.append("adfind.exe")
+        result = tool.save()
+        self.assertEqual(result.aliases, ["adfind.exe"])
+
+    def test_upsert_matches_on_type(self):
+        """Tests that saving a new entity leaves one of another type with the same name alone."""
+        Malware(name="adfind", description="Malware note.").save()
+        Tool(name="adfind", description="Tool note.").save()
+        Tool(name="adfind", aliases=["adfind.exe"]).save()
+        malware = Malware.find(name="adfind")
+        assert malware is not None
+        self.assertEqual(malware.description, "Malware note.")
+        self.assertEqual(malware.aliases, [])
+
     def test_no_empty_name(self):
         """Tests that an entity with an empty name cannot be saved."""
         with self.assertRaises(ValueError):
