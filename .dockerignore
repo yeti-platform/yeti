@@ -14,7 +14,7 @@
 # Local config and state. yeti.conf can hold real credentials; the image builds
 # its own from yeti.conf.sample, which is deliberately still included.
 yeti.conf
-celerybeat-schedule.db
+celerybeat-schedule*
 
 # Local virtualenv (~490MB, built for the host's architecture). The image runs
 # `uv sync` itself, and copying this in shadows the environment it creates.

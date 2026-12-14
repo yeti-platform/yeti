@@ -8,7 +8,7 @@ elif [[ "$1" = 'webserver-prod' ]]; then
 elif [[ "$1" = 'tasks' ]]; then
     uv run celery -A core.taskscheduler worker --loglevel=INFO --purge -P threads
 elif [[ "$1" = 'tasks-beat' ]]; then
-    rm -f celerybeat-schedule.db && uv run celery -A core.taskscheduler beat
+    rm -f celerybeat-schedule* && uv run celery -A core.taskscheduler beat
 elif [[ "$1" = 'events-tasks' ]]; then
     uv run python -m core.events.consumers events
 elif [[ "$1" = 'create-user' ]]; then
