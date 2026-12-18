@@ -249,9 +249,12 @@ key=
 key=
 
 [ismalicious]
-# Base64 of apiKey:apiSecret, not the API key alone.
-# Prefer YETI_ISMALICIOUS_API_CREDENTIAL in the task worker environment.
+# Base64 of apiKey:apiSecret (the X-API-KEY value on the account page), or the
+# API key alone with its secret in api_secret.
+# Prefer YETI_ISMALICIOUS_API_CREDENTIAL (and YETI_ISMALICIOUS_API_SECRET) in
+# the task worker environment.
 api_credential=
+api_secret=
 
 [darkeye]
 # Have I Been Ransomed? and Breach House API keys. Set at least one; the
