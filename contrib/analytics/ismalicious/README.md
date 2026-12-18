@@ -19,7 +19,13 @@ an API key/secret pair and set the `X-API-KEY` credential, which is **Base64 of
 YETI_ISMALICIOUS_API_CREDENTIAL=<Base64-encoded API key:API secret pair>
 ```
 
-Alternatively, configure `api_credential` under `[ismalicious]` in `yeti.conf`.
+Or set the API key alone in `YETI_ISMALICIOUS_API_CREDENTIAL` and its secret in
+`YETI_ISMALICIOUS_API_SECRET`: the task then builds the Base64 value itself.
+An API key without its secret fails the task before any request, with an
+explicit error.
+
+Alternatively, configure `api_credential` (and `api_secret`) under
+`[ismalicious]` in `yeti.conf`.
 Keep the credential private and restart the task workers after configuration.
 Run **IsMalicious Report** from a supported observable's one-shot actions.
 Each observable consumes one lookup under your account's quota. This plugin
@@ -29,7 +35,8 @@ The request uses `GET https://api.ismalicious.com/check` with `query` and
 `enrichment=standard`, verified TLS, a 30-second timeout, and no redirects.
 The existing Yeti HTTP/HTTPS proxy configuration applies. Authentication,
 rate-limit, transport and malformed-response failures leave existing context
-unchanged and fail the task explicitly. No automatic retries are made.
+unchanged and fail the task explicitly; a refused credential reports the API's
+explanation. No automatic retries are made.
 
 Use `report.evidence.verdict`, reasons and contradictions when interpreting
 the result. `malicious: false` alone does not prove safety; an unknown hash

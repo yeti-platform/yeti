@@ -1,5 +1,6 @@
 """Synthetic API responses; no live credentials or customer indicators."""
 
+import base64
 import importlib
 import json
 import unittest
@@ -14,13 +15,17 @@ from core import taskmanager
 with patch.object(taskmanager.TaskManager, "register_task"):
     ismalicious = importlib.import_module("plugins.analytics.public.ismalicious")
 
+# Synthetic X-API-KEY value: Base64 of a placeholder apiKey:apiSecret pair.
+CREDENTIAL = base64.b64encode(b"synthetic-key:synthetic-secret").decode("ascii")
+
 
 class IsMaliciousTest(unittest.TestCase):
     def setUp(self):
         self.config = patch.object(ismalicious.yeti_config, "get")
         self.get_config = self.config.start()
+        self.settings = {"api_credential": CREDENTIAL, "api_secret": None}
         self.get_config.side_effect = lambda section, key=None: (
-            "synthetic-encoded-credential" if section == "ismalicious" else {}
+            self.settings.get(key) if section == "ismalicious" else {}
         )
         self.addCleanup(self.config.stop)
 
@@ -53,7 +58,7 @@ class IsMaliciousTest(unittest.TestCase):
         self.assertEqual(get.call_args.kwargs["params"]["query"], indicator)
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
         self.assertEqual(get.call_args.kwargs["timeout"], 30)
-        self.assertNotIn("synthetic-encoded-credential", get.call_args.args[0])
+        self.assertNotIn(CREDENTIAL, get.call_args.args[0])
 
     @patch.object(ismalicious.Observable, "save")
     @patch.object(ismalicious, "fetch_report")
@@ -134,7 +139,65 @@ class IsMaliciousTest(unittest.TestCase):
         self.get_config.side_effect = None
         with self.assertRaisesRegex(RuntimeError, "Configure"):
             ismalicious.fetch_report("example.invalid")
-        self.get_config.return_value = "synthetic-encoded-credential"
+        self.get_config.return_value = CREDENTIAL
         with self.assertRaises(ValueError):
             ismalicious.fetch_report("  ")
         get.assert_not_called()
+
+    def sent_credential(self, get):
+        get.return_value = Mock(status_code=200)
+        get.return_value.json.return_value = {"malicious": False, "sources": []}
+        ismalicious.fetch_report("example.invalid")
+        return get.call_args.kwargs["headers"]["X-API-KEY"]
+
+    @patch.object(ismalicious.requests, "get")
+    def test_x_api_key_value_is_sent_unchanged(self, get):
+        self.settings["api_credential"] = f"  {CREDENTIAL}  "
+        self.assertEqual(self.sent_credential(get), CREDENTIAL)
+        # A set api_secret does not alter a value that already carries the secret.
+        self.settings["api_secret"] = "other"
+        self.assertEqual(self.sent_credential(get), CREDENTIAL)
+
+    @patch.object(ismalicious.requests, "get")
+    def test_key_and_secret_are_encoded(self, get):
+        self.settings["api_credential"] = "synthetic-key"
+        self.settings["api_secret"] = " synthetic-secret "
+        self.assertEqual(self.sent_credential(get), CREDENTIAL)
+        self.settings["api_credential"] = "synthetic-key:synthetic-secret"
+        self.settings["api_secret"] = None
+        self.assertEqual(self.sent_credential(get), CREDENTIAL)
+
+    @patch.object(ismalicious.requests, "get")
+    def test_key_without_secret_fails_before_any_request(self, get):
+        key_alone = base64.b64encode(b"synthetic-key").decode("ascii")
+        for credential, secret in (
+            ("synthetic-key", None),
+            (key_alone, None),
+            ("synthetic-key:", None),
+            ("synthetic-key", "   "),
+        ):
+            with self.subTest(credential=credential, secret=secret):
+                self.settings["api_credential"] = credential
+                self.settings["api_secret"] = secret
+                with self.assertRaisesRegex(RuntimeError, "without its secret"):
+                    ismalicious.fetch_report("example.invalid")
+        self.settings["api_credential"] = "synthetic-key:synthetic-secret"
+        self.settings["api_secret"] = "synthetic-secret"
+        with self.assertRaisesRegex(RuntimeError, "API key alone"):
+            ismalicious.fetch_report("example.invalid")
+        get.assert_not_called()
+
+    @patch.object(ismalicious.requests, "get")
+    def test_refused_credential_reports_the_api_explanation(self, get):
+        get.return_value = Mock(status_code=401)
+        get.return_value.json.return_value = {
+            "error": "Unauthorized",
+            "message": "This looks like an API key without its secret.",
+        }
+        with self.assertRaises(RuntimeError) as caught:
+            ismalicious.fetch_report("example.invalid")
+        self.assertEqual(
+            str(caught.exception),
+            "IsMalicious authentication failed; check api_credential."
+            " This looks like an API key without its secret.",
+        )
