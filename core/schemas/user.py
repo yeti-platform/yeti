@@ -1,7 +1,8 @@
 import datetime
 import json
+import logging
 import secrets
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal, Self
 
 import bcrypt
 import jwt
@@ -9,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from core import database_arango
 from core.config.config import yeti_config
+from core.events import message
+from core.events.producer import producer
 from core.helpers import now
 from core.schemas import graph, rbac, roles
 from core.schemas.model import YetiModel
@@ -74,8 +77,43 @@ class User(YetiModel, database_arango.ArangoYetiConnector):
         return self._root_type
 
     @classmethod
-    def load(cls, object: dict) -> "User":
+    def load(cls, object: dict) -> Self:
         return cls(**object)
+
+    def _identity_filter(self) -> tuple[str, dict[str, Any]]:
+        if self.id is not None:
+            return "u._key == @key", {"key": self.id}
+        return "u.username == @username", {"username": self.username}
+
+    def _load_and_publish_update(self, doc: dict[str, Any]) -> Self:
+        doc["__id"] = doc.pop("_key")
+        updated = self.__class__.load(doc)
+        try:
+            event = message.ObjectEvent(
+                type=message.EventType.update,
+                yeti_object=database_arango._event_object(updated),
+            )
+            producer.publish_event(event)
+        except Exception:
+            logging.exception("Error while publishing event")
+        return updated
+
+    def update_fields(self, fields: dict[str, Any]) -> Self | None:
+        """Atomically updates only the given top-level fields on this user."""
+        filter_clause, bind_vars = self._identity_filter()
+        bind_vars["fields"] = fields
+        aql = f"""
+        FOR u IN users
+            FILTER {filter_clause}
+            UPDATE u WITH @fields IN users
+            RETURN NEW
+        """
+        docs = list(
+            database_arango.execute_aql_with_conflict_retry(self._db, aql, bind_vars)
+        )
+        if not docs:
+            return None
+        return self._load_and_publish_update(docs[0])
 
     def create_api_key(
         self,
@@ -93,13 +131,26 @@ class User(YetiModel, database_arango.ArangoYetiConnector):
             exp=exp,
             jti=secrets.token_urlsafe(16),
         )
-        if self.api_keys is None:
-            self.api_keys = {}
-        self.api_keys[key_name] = api_key
-        self.save()
-        return create_access_token(
-            json.loads(api_key.model_dump_json()), expires_delta=expiration_delta
+        api_key_payload = json.loads(api_key.model_dump_json())
+        filter_clause, bind_vars = self._identity_filter()
+        bind_vars["name"] = key_name
+        bind_vars["api_key"] = api_key_payload
+        aql = f"""
+        FOR u IN users
+            FILTER {filter_clause}
+            LET existing = IS_OBJECT(u.api_keys) ? u.api_keys : {{}}
+            UPDATE u WITH {{ api_keys: MERGE(existing, {{ [@name]: @api_key }}) }} IN users
+            OPTIONS {{ mergeObjects: false }}
+            RETURN NEW
+        """
+        docs = list(
+            database_arango.execute_aql_with_conflict_retry(self._db, aql, bind_vars)
         )
+        if not docs:
+            raise ValueError(f"User {self.username} not found")
+        updated = self._load_and_publish_update(docs[0])
+        self.api_keys = updated.api_keys
+        return create_access_token(api_key_payload, expires_delta=expiration_delta)
 
     def validate_api_key_payload(self, payload) -> RegisteredApiKey:
         sub = payload.get("sub")
@@ -117,14 +168,60 @@ class User(YetiModel, database_arango.ArangoYetiConnector):
 
         return key
 
-    def delete_api_key(self, api_key_name) -> None:
-        api_keys = self.api_keys
-        assert api_keys is not None
-        del api_keys[api_key_name]
-        self.api_keys = None
-        self.save()
-        self.api_keys = api_keys
-        self.save()
+    def toggle_api_key(self, api_key_name: str) -> RegisteredApiKey | None:
+        filter_clause, bind_vars = self._identity_filter()
+        bind_vars["name"] = api_key_name
+        aql = f"""
+        FOR u IN users
+            FILTER {filter_clause}
+            FILTER IS_OBJECT(u.api_keys) AND HAS(u.api_keys, @name)
+            LET toggled = MERGE(u.api_keys[@name], {{ enabled: !u.api_keys[@name].enabled }})
+            UPDATE u WITH {{ api_keys: MERGE(u.api_keys, {{ [@name]: toggled }}) }} IN users
+            OPTIONS {{ mergeObjects: false }}
+            RETURN NEW
+        """
+        docs = list(
+            database_arango.execute_aql_with_conflict_retry(self._db, aql, bind_vars)
+        )
+        if not docs:
+            return None
+        updated = self._load_and_publish_update(docs[0])
+        self.api_keys = updated.api_keys
+        assert updated.api_keys is not None
+        return updated.api_keys[api_key_name]
+
+    def delete_api_key(self, api_key_name: str) -> None:
+        filter_clause, bind_vars = self._identity_filter()
+        bind_vars["name"] = api_key_name
+        aql = f"""
+        FOR u IN users
+            FILTER {filter_clause}
+            LET existing = IS_OBJECT(u.api_keys) ? u.api_keys : {{}}
+            UPDATE u WITH {{ api_keys: UNSET(existing, @name) }} IN users
+            OPTIONS {{ mergeObjects: false }}
+            RETURN NEW
+        """
+        docs = list(
+            database_arango.execute_aql_with_conflict_retry(self._db, aql, bind_vars)
+        )
+        if docs:
+            updated = self._load_and_publish_update(docs[0])
+            self.api_keys = updated.api_keys
+        elif self.api_keys and api_key_name in self.api_keys:
+            del self.api_keys[api_key_name]
+
+    def delete(self, all_versions: bool = True) -> None:
+        """Deletes the user and any ExportTasks owned by this username."""
+        from core.schemas.task import ExportTask, TaskType
+
+        if self.username:
+            exports, _ = ExportTask.filter(
+                {"type__in": [TaskType.export], "owner__in": [self.username]},
+                count=0,
+            )
+            for export in exports:
+                export.delete()
+        super().delete(all_versions=all_versions)
 
     def has_permissions(
         self, target: str, permissions: roles.Permission | roles.Role
@@ -159,12 +256,16 @@ class UserSensitive(User):
     password: str = ""
 
     @classmethod
-    def load(cls, object: dict) -> "UserSensitive":
+    def load(cls, object: dict) -> Self:
         return cls(**object)
 
     def set_password(self, plain_password: str) -> None:
         hashed = bcrypt.hashpw(plain_password.encode("utf-8"), bcrypt.gensalt())
         self.password = hashed.decode("utf-8")
+
+    def update_password(self, plain_password: str) -> Self | None:
+        self.set_password(plain_password)
+        return self.update_fields({"password": self.password})
 
     def verify_password(self, plain_password: str) -> bool:
         # Existing hashes were produced by passlib's bcrypt backend; they are
