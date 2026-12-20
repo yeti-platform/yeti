@@ -478,7 +478,7 @@ class ExportTaskTest(unittest.TestCase):
         assert task is not None
         self.assertEqual(task.status, TaskStatus.completed, task.status_message)
         filename, _ = mock_put_file.call_args[0]
-        self.assertEqual(filename, "randomexport")
+        self.assertEqual(filename, f"{task.id}_randomexport")
         yeti_config.system.export_path = previous
 
     def test_file_name_sanitizes_path_traversal(self):
