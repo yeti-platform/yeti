@@ -36,7 +36,7 @@ def create_user(username: str, password: str, admin: bool = False) -> None:
     user = UserSensitive(username=username, admin=admin)
     user.set_password(password)
     # save() returns the stored object; linking the groups needs its id.
-    user = user.save()
+    user = user.save(upsert=False)
     rbac.assign_default_groups(user)
     token = user.create_api_key("default")
     click.echo(f"User {username} succesfully created! API key: {username}:{token}")
@@ -48,10 +48,10 @@ def toggle_user(username: str):
     user = UserSensitive.find(username=username)
     if not user:
         raise RuntimeError(f"User with username {username} does not exist")
-    user.enabled = not user.enabled
-    user.save()
+    updated = user.update_fields({"enabled": not user.enabled})
+    assert updated is not None
     click.echo(
-        f"User {username} succesfully {'enabled' if user.enabled else 'disabled'}"
+        f"User {username} succesfully {'enabled' if updated.enabled else 'disabled'}"
     )
 
 
@@ -61,15 +61,18 @@ def toggle_admin(username: str):
     user = UserSensitive.find(username=username)
     if not user:
         raise RuntimeError(f"User with username {username} does not exist")
-    user.admin = not user.admin
-    if not user.admin:
+    new_admin = not user.admin
+    if not new_admin:
+        user.admin = False
         rbac.assign_default_groups(user)
-        user.save()
+        updated = user.update_fields({"admin": False})
     else:
-        user = user.save()
-        rbac.assign_default_groups(user)
+        updated = user.update_fields({"admin": True})
+        if updated:
+            rbac.assign_default_groups(updated)
+    assert updated is not None
     click.echo(
-        f"User {username} succesfully {'promoted to admin' if user.admin else 'demoted from admin'}"
+        f"User {username} succesfully {'promoted to admin' if updated.admin else 'demoted from admin'}"
     )
 
 
@@ -92,8 +95,7 @@ def reset_password(username: str, new_password: str) -> None:
     user = UserSensitive.find(username=username)
     if not user:
         raise RuntimeError(f"User with username {username} could not be found")
-    user.set_password(new_password)
-    user.save()
+    user.update_password(new_password)
     click.echo(f"Password for {username} succesfully reset.")
 
 
