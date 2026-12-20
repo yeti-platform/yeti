@@ -38,7 +38,15 @@ class S3Client(FileStorageClient):
         return os.path.join(self.prefix, file_name)
 
     def get_file(self, file_name: str) -> bytes:
-        response = self.s3.get_object(Bucket=self.bucket, Key=self.file_path(file_name))
+        try:
+            response = self.s3.get_object(
+                Bucket=self.bucket, Key=self.file_path(file_name)
+            )
+        except Exception as error:
+            code = getattr(error, "response", {}).get("Error", {}).get("Code")
+            if code in ("NoSuchKey", "404"):
+                raise FileNotFoundError(file_name) from error
+            raise
         return response["Body"].read()
 
     def put_file(self, file_name: str, contents: bytes) -> None:

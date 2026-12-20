@@ -1026,6 +1026,157 @@ class rbacTest(unittest.TestCase):
             200,
         )
 
+    def test_export_files_are_id_scoped_and_cleaned_up_on_delete_or_rename(self):
+        """Deleting or renaming an export cleans up its rendered file, and
+        reusing a freed export name cannot download a prior owner's or
+        legacy orphan file."""
+        from core.schemas.task import FILE_STORAGE_CLIENT
+
+        self.user1.global_role = roles.Role.WRITER
+        self.user1.save()
+        self.user2.global_role = roles.Role.WRITER
+        self.user2.save()
+
+        secret_obs = observable.Hostname(value="secret-orphan.example.com").save()
+        secret_obs.tag(["orphan-tag"])
+        self.user1.link_to_acl(secret_obs, roles.Role.OWNER)
+
+        Path("/opt/yeti/templates").mkdir(parents=True, exist_ok=True)
+        tmpl = template.Template(
+            name="OrphanExportTmpl",
+            template="{% for o in data %}{{ o.value }}\n{% endfor %}",
+        ).save()
+        self.addCleanup(
+            lambda: tmpl.delete() if template.Template.find(tmpl.name) else None
+        )
+
+        u1_headers = {"Authorization": f"Bearer {self.user1_token}"}
+        u2_headers = {"Authorization": f"Bearer {self.user2_token}"}
+
+        # 1. Delete + squat: user1 creates, runs, and deletes "FreedExport".
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "name": "FreedExport",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u1_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        exp1 = task.ExportTask.get(res.json()["id"])
+        assert exp1 is not None
+        exp1.run()
+        self.assertIn(b"secret-orphan.example.com", exp1.file_contents)
+        old_path = Path(FILE_STORAGE_CLIENT.file_path(exp1.storage_file_name))
+        self.assertTrue(old_path.exists())
+
+        self.assertEqual(
+            client.delete(
+                "/api/v2/tasks/export/FreedExport", headers=u1_headers
+            ).status_code,
+            200,
+        )
+        self.assertFalse(old_path.exists())
+
+        # user2 reuses "FreedExport" without running -> 404, never leaks user1's file.
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "name": "FreedExport",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u2_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        u2_exp_id = res.json()["id"]
+        content_res = client.get(
+            f"/api/v2/tasks/export/{u2_exp_id}/content", headers=u2_headers
+        )
+        self.assertEqual(content_res.status_code, 404, content_res.text)
+
+        # 2. Rename + squat: user1 creates, runs, and renames "OldName" -> "NewName".
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "name": "OldName",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u1_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        exp_ren = task.ExportTask.get(res.json()["id"])
+        assert exp_ren is not None
+        exp_ren.run()
+        old_ren_path = Path(FILE_STORAGE_CLIENT.file_path(exp_ren.storage_file_name))
+        self.assertTrue(old_ren_path.exists())
+
+        res = client.patch(
+            "/api/v2/tasks/export/OldName",
+            json={
+                "export": {
+                    "name": "NewName",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u1_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertFalse(old_ren_path.exists())
+
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "name": "OldName",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u2_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            client.get(
+                f"/api/v2/tasks/export/{res.json()['id']}/content",
+                headers=u2_headers,
+            ).status_code,
+            404,
+        )
+
+        # 3. Pre-existing legacy orphan named only by sanitized file_name is unreachable.
+        FILE_STORAGE_CLIENT.put_file("legacy_orphan", b"unfiltered-admin-data")
+        legacy_path = Path(FILE_STORAGE_CLIENT.file_path("legacy_orphan"))
+        self.addCleanup(lambda: legacy_path.unlink(missing_ok=True))
+        res = client.post(
+            "/api/v2/tasks/export/new",
+            json={
+                "export": {
+                    "name": "Legacy Orphan",
+                    "include_tags": ["orphan-tag"],
+                    "template_name": tmpl.name,
+                }
+            },
+            headers=u2_headers,
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(
+            client.get(
+                f"/api/v2/tasks/export/{res.json()['id']}/content",
+                headers=u2_headers,
+            ).status_code,
+            404,
+        )
+
     def test_create_ignores_client_supplied_id(self):
         """Client-supplied `id` on create routes cannot overwrite or claim
         ownership of an existing restricted object."""

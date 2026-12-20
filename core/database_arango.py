@@ -67,6 +67,36 @@ AQL_QUERY_MAX_TTL = 3600 * 12
 # these are the only names neighbors() can traverse with `@@graph`.
 TRAVERSABLE_GRAPHS = {"links", "acls"}
 
+# Semantic allowlist of vertex/edge attributes that neighbors() may filter on.
+# Keeps credential/internal attributes (such as `password` or `api_keys` on
+# `users` vertices reachable over `acls`) out of server-side regex evaluation.
+GRAPH_FILTER_ALLOWED_FIELDS = frozenset(
+    {
+        "aliases",
+        "count",
+        "created",
+        "description",
+        "dfiq_id",
+        "diamond",
+        "family",
+        "location",
+        "modified",
+        "name",
+        "pattern",
+        "role",
+        "root_type",
+        "source",
+        "tags",
+        "target",
+        "type",
+        "username",
+        "uuid",
+        "value",
+    }
+)
+
+SENSITIVE_USER_FIELDS = frozenset({"password", "api_keys"})
+
 # The database the test suite connects to. Connecting here (or setting
 # YETI_TESTING) puts the connection into "testing" mode, which tunes
 # ArangoSearch view timings and forces waitForSync so tests don't race the
@@ -1164,6 +1194,8 @@ class ArangoYetiConnector(AbstractYetiConnector):
         if filter:
             filters = []
             for i, f in enumerate(filter):
+                if f.key not in GRAPH_FILTER_ALLOWED_FIELDS:
+                    raise ValueError(f"Cannot filter graph by field '{f.key}'")
                 if f.pathcompare.lower() not in {"any", "all", "none"}:
                     f.pathcompare = ""
 
@@ -1227,7 +1259,7 @@ class ArangoYetiConnector(AbstractYetiConnector):
           OPTIONS {{ uniqueVertices: "path" }}
           {query_filter}
           {acl_query}
-          LET vertices = p['vertices']
+          LET vertices = (FOR pv IN p['vertices'] RETURN UNSET(pv, 'password', 'api_keys'))
           {limit}
           {sorting_aql}
           RETURN {{ vertices: vertices, g: p }}
@@ -1404,10 +1436,15 @@ class ArangoYetiConnector(AbstractYetiConnector):
                 sorts.append(f"total_links {'ASC' if asc else 'DESC'}")
             else:
                 _validate_safe_field_name(field)
+                if field.split(".")[0] in SENSITIVE_USER_FIELDS:
+                    raise ValueError(f"Cannot sort by field '{field}'")
                 sorts.append(f"o.{field} {'ASC' if asc else 'DESC'}")
 
         aql_args: dict[str, str | int | list] = {}
         for i, (key, value) in enumerate(list(query_args.items())):
+            base_key = key.rstrip("~").removeprefix("in__").removesuffix("__in")
+            if base_key.split(".")[0] in SENSITIVE_USER_FIELDS:
+                raise ValueError(f"Cannot filter by field '{key}'")
             # Str-enum members (e.g. ObservableType) render as
             # "EnumClass.member" in f-strings on Python >= 3.11; interpolate
             # their values instead.
