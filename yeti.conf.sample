@@ -273,7 +273,7 @@ limit=25
 api_key=
 
 [nano]
-# Nano node RPC URL. Defaults to the public node https://rpc.nano.to.
+# Nano node RPC URL. Defaults to the public node https://node.somenano.com/proxy.
 # Override with YETI_NANO_NODE_URL. No API key is needed.
 node_url=
 

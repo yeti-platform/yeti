@@ -10,7 +10,7 @@ from core.schemas import task
 from core.schemas.observable import Observable, ObservableType
 from core.schemas.observables import wallet
 
-DEFAULT_NODE_URL = "https://rpc.nano.to"
+DEFAULT_NODE_URL = "https://node.somenano.com/proxy"
 HISTORY_ROWS = 25
 ALPHABET = "13456789abcdefghijkmnopqrstuwxyz"
 PREFIXES = ("nano_", "xrb_")

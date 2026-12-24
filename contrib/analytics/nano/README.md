@@ -19,7 +19,7 @@ context.
 Each lookup sends the address to the configured node, a third-party service.
 Avoid running it on addresses you are not willing to disclose.
 
-The node URL defaults to the public node `https://rpc.nano.to`. Set another
+The node URL defaults to the public node `https://node.somenano.com/proxy`. Set another
 node as `node_url` under `[nano]` in `yeti.conf`, or with
 `YETI_NANO_NODE_URL` in the task worker's environment. No API key is needed.
 
