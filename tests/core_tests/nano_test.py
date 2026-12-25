@@ -133,9 +133,24 @@ class NanoTest(unittest.TestCase):
         self.assertNotIn("sensitive", str(caught.exception))
 
     def test_rpc_error(self):
-        self.answers["account_info"] = answer({"error": "Account not found"})
-        with self.assertRaisesRegex(RuntimeError, "Account not found"):
+        self.answers["account_info"] = answer({"error": "Bad account number"})
+        with self.assertRaisesRegex(RuntimeError, "Bad account number"):
             nano.lookup("XNO", GENESIS)
+
+    def test_unopened_account_reports_receivable(self):
+        # Never opened, but 1.234567890123456789012345678901 XNO (above 2**53
+        # raw) was sent to it and waits to be received.
+        self.answers["account_info"] = answer({"error": "Account not found"})
+        self.answers["account_balance"] = answer(
+            {"balance": "0", "receivable": "1234567890123456789012345678901"}
+        )
+        self.answers["account_history"] = answer({"account": GENESIS, "history": ""})
+        report = nano.lookup("XNO", GENESIS)
+        self.assertEqual(report["balance"], "0")
+        self.assertEqual(report["receivable"], "1234567890123456789012345678901")
+        self.assertIsNone(report["frontier"])
+        self.assertIsNone(report["representative"])
+        self.assertEqual(report["recent_blocks"], [])
 
     @patch.object(nano.Observable, "save", autospec=True)
     def test_each_adds_context(self, save):

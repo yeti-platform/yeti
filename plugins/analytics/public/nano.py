@@ -141,7 +141,14 @@ def lookup(network: str | None, address: str) -> dict:
         network = "XNO"
     elif network != "XNO":
         raise ValueError(f"The Nano task looks up XNO wallets, not {network}.")
-    info = rpc("account_info", account=address)
+    try:
+        info = rpc("account_info", account=address)
+    except RuntimeError as error:
+        # An address that was sent XNO but never received a block has no
+        # account yet; account_balance still reports what is waiting for it.
+        if "Account not found" not in str(error):
+            raise
+        info = None
     balances = rpc("account_balance", account=address)
     history = rpc("account_history", account=address, count=HISTORY_ROWS)
     return {
@@ -149,8 +156,10 @@ def lookup(network: str | None, address: str) -> dict:
         "address": address,
         "balance": _raw(balances, "balance"),
         "receivable": _raw(balances, "receivable"),
-        "frontier": _field(info, "frontier"),
-        "representative": _field(info, "representative"),
+        "frontier": _field(info, "frontier") if info is not None else None,
+        "representative": (
+            _field(info, "representative") if info is not None else None
+        ),
         "recent_blocks": _recent_blocks(history),
     }
 
