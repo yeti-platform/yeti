@@ -144,7 +144,8 @@ class NanoTest(unittest.TestCase):
         self.answers["account_balance"] = answer(
             {"balance": "0", "receivable": "1234567890123456789012345678901"}
         )
-        self.answers["account_history"] = answer({"account": GENESIS, "history": ""})
+        # rainstorm.city answers this for an unopened account
+        self.answers["account_history"] = answer({"error": "Account not found"})
         report = nano.lookup("XNO", GENESIS)
         self.assertEqual(report["balance"], "0")
         self.assertEqual(report["receivable"], "1234567890123456789012345678901")

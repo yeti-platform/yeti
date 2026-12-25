@@ -150,7 +150,12 @@ def lookup(network: str | None, address: str) -> dict:
             raise
         info = None
     balances = rpc("account_balance", account=address)
-    history = rpc("account_history", account=address, count=HISTORY_ROWS)
+    # Some nodes answer account_history with an error for an unopened account.
+    history = (
+        rpc("account_history", account=address, count=HISTORY_ROWS)
+        if info is not None
+        else {}
+    )
     return {
         "network": network,
         "address": address,
