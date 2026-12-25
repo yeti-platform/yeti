@@ -272,6 +272,11 @@ limit=25
 # Keys: https://sochain.com/dashboard (or set YETI_SOCHAIN_API_KEY).
 api_key=
 
+[nano]
+# Nano node RPC URL. Defaults to the public node https://node.somenano.com/proxy.
+# Override with YETI_NANO_NODE_URL. No API key is needed.
+node_url=
+
 [passivedns]
 login=
 password=
