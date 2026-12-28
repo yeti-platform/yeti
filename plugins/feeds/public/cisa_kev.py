@@ -90,9 +90,9 @@ class CisaKEV(task.FeedTask):
                     description += f"{en_description}\n"
         description += f"#### CVSS {cvss_version} Severity and Metrics\n\n"
         description += f"* **Vector:** {cvss_data.get('vectorString', 'N/A')}\n"
-        description += f"* **Impact Score:** {cve.get('impactScore', 'N/A')}\n"
+        description += f"* **Impact Score:** {cvss_metric.get('impactScore', 'N/A')}\n"
         description += (
-            f"* **Exploitability Score:** {cve.get('exploitabilityScore', 'N/A')}\n"
+            f"* **Exploitability Score:** {cvss_metric.get('exploitabilityScore', 'N/A')}\n"
         )
         if cvss_version == 2:
             severity = cvss_metric.get("baseSeverity", "none").lower()
@@ -139,7 +139,7 @@ class CisaKEV(task.FeedTask):
         cve_id = entry["cveID"]
         reference = f"https://nvd.nist.gov/vuln/detail/{cve_id}"
         description = "#### Summary\n\n"
-        description = entry.get("shortDescription", "") + "\n\n"
+        description += entry.get("shortDescription", "") + "\n\n"
         description += f"* Added to KEV: {entry['dateAdded']}\n"
         description += f"* Vendor/Project: {entry.get('vendorProject', 'N/A')}\n"
         description += f"* Product: {entry.get('product', 'N/A')}\n"

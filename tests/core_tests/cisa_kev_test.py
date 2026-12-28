@@ -1,6 +1,6 @@
 import unittest
 
-from plugins.feeds.public.cisa_kev import _extract_cvss_metric
+from plugins.feeds.public.cisa_kev import CisaKEV, _extract_cvss_metric
 
 
 class ExtractCvssMetricTest(unittest.TestCase):
@@ -60,6 +60,30 @@ class ExtractCvssMetricTest(unittest.TestCase):
     def test_unknown_keys_do_not_raise(self):
         cve = {"metrics": {"somethingElseV9": [{}], "cvssMetric": [{}]}}
         self.assertEqual(_extract_cvss_metric(cve), (0, {}))
+
+
+class AnalyzeCveDetailsTest(unittest.TestCase):
+    def test_scores_are_read_from_the_metric(self):
+        feed = CisaKEV(**CisaKEV._defaults.copy())
+        cve_details = {
+            "cve": {
+                "metrics": {
+                    "cvssMetricV31": [
+                        {
+                            "cvssData": {
+                                "baseScore": 10.0,
+                                "baseSeverity": "CRITICAL",
+                            },
+                            "exploitabilityScore": 3.9,
+                            "impactScore": 6.0,
+                        }
+                    ]
+                }
+            }
+        }
+        _, _, description = feed._analyze_cve_details(cve_details)
+        self.assertIn("* **Impact Score:** 6.0", description)
+        self.assertIn("* **Exploitability Score:** 3.9", description)
 
 
 if __name__ == "__main__":
