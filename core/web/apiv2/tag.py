@@ -1,9 +1,10 @@
 import datetime
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from core import errors
+from core.schemas import rbac, roles
 from core.schemas.tag import DEFAULT_EXPIRATION, Tag
 
 
@@ -69,8 +70,9 @@ router = APIRouter()
 
 
 @router.post("/")
-def new(request: NewRequest) -> Tag:
-    """Creates a new observable in the database."""
+@rbac.global_permission(roles.Permission.WRITE)
+def new(httpreq: Request, request: NewRequest) -> Tag:
+    """Creates a new tag in the database."""
     tag = Tag(
         name=request.name,
         description=request.description,
@@ -79,12 +81,18 @@ def new(request: NewRequest) -> Tag:
         produces=request.produces,
         replaces=request.replaces,
     )
-    new = tag.save()
+    try:
+        new = tag.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"Tag '{request.name}' already exists"
+        )
     return new
 
 
 @router.get("/{tag_id}")
-def details(tag_id: str) -> Tag:
+@rbac.global_permission(roles.Permission.READ)
+def details(httpreq: Request, tag_id: str) -> Tag:
     """Returns details about a Tag."""
     tag = Tag.get(tag_id)
     if not tag:
@@ -93,8 +101,9 @@ def details(tag_id: str) -> Tag:
 
 
 @router.put("/{tag_id}")
-def update(tag_id: str, request: UpdateRequest) -> Tag:
-    """Updates an observable."""
+@rbac.global_permission(roles.Permission.WRITE)
+def update(httpreq: Request, tag_id: str, request: UpdateRequest) -> Tag:
+    """Updates a Tag."""
     tag = Tag.get(tag_id)
     if not tag:
         raise HTTPException(status_code=404, detail="Item not found")
@@ -114,7 +123,8 @@ def update(tag_id: str, request: UpdateRequest) -> Tag:
 
 
 @router.post("/search")
-def search(request: TagSearchRequest) -> TagSearchResponse:
+@rbac.global_permission(roles.Permission.READ)
+def search(httpreq: Request, request: TagSearchRequest) -> TagSearchResponse:
     """Searches for Tags."""
     request_args = request.model_dump(exclude_unset=True)
     count = request_args.pop("count")
@@ -124,7 +134,8 @@ def search(request: TagSearchRequest) -> TagSearchResponse:
 
 
 @router.post("/get/multiple")
-def get_multiple(request: TagMultipleGetRequest) -> TagSearchResponse:
+@rbac.global_permission(roles.Permission.READ)
+def get_multiple(httpreq: Request, request: TagMultipleGetRequest) -> TagSearchResponse:
     """Gets multiple Tags by name."""
     request_args = {"name__in": request.names}
     count = request.count
@@ -134,16 +145,18 @@ def get_multiple(request: TagMultipleGetRequest) -> TagSearchResponse:
 
 
 @router.delete("/{tag_id}")
-def delete(tag_id: str) -> None:
+@rbac.global_permission(roles.Permission.DELETE)
+def delete(httpreq: Request, tag_id: str) -> None:
     """Deletes a Tag."""
     tag = Tag.get(tag_id)
     if not tag:
-        raise HTTPException(status_code=404, detail="Tag ID {tag_id} not found")
+        raise HTTPException(status_code=404, detail=f"Tag ID {tag_id} not found")
     tag.delete()
 
 
 @router.post("/merge")
-def merge(request: MergeTagRequest) -> MergeTagResult:
+@rbac.global_permission(roles.Permission.DELETE)
+def merge(httpreq: Request, request: MergeTagRequest) -> MergeTagResult:
     target_tag = Tag.find(name=request.merge_into)
     if not target_tag:
         raise HTTPException(

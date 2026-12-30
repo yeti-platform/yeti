@@ -135,3 +135,26 @@ class tagTest(unittest.TestCase):
         data = response.json()
         self.assertEqual(response.status_code, 400)
         self.assertEqual(data["detail"], "Cannot merge a tag into itself")
+
+    def test_create_duplicate_tag_returns_409(self):
+        """Creating a tag with an existing name must return 409 without
+        overwriting description, replaces, or count."""
+        existing = Tag(
+            name="existing-tag", description="keep", count=5, replaces=["old"]
+        ).save()
+
+        response = client.post(
+            "/api/v2/tags/",
+            json={
+                "name": "existing-tag",
+                "description": "overwritten",
+                "replaces": ["new"],
+            },
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+
+        refreshed = Tag.get(existing.id)
+        assert refreshed is not None
+        self.assertEqual(refreshed.description, "keep")
+        self.assertEqual(refreshed.count, 5)
+        self.assertEqual(refreshed.replaces, ["old"])
