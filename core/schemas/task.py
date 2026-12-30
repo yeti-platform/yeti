@@ -403,11 +403,40 @@ class ExportTask(Task):
 
     @property
     def file_name(self) -> str:
-        """Returns the output file for the export."""
+        """Returns the sanitized download filename for the export."""
         safe_name = re.sub(
             r"[^A-Za-z0-9_.\-]", "_", self.name.replace(" ", "_").lower()
         )
         return pathlib.Path(safe_name).name
+
+    @property
+    def storage_file_name(self) -> str:
+        """Returns the storage key for this export's rendered output, scoped
+        to its immutable id so a reused name can never read another export's file."""
+        if not self.id:
+            raise ValueError(
+                "ExportTask must be saved before accessing its output file"
+            )
+        return f"{self.id}_{self.file_name}"
+
+    def delete_file(self) -> None:
+        """Deletes this export's rendered file from storage if present."""
+        if not self.id:
+            return
+        try:
+            FILE_STORAGE_CLIENT.delete_file(self.storage_file_name)
+        except FileNotFoundError:
+            pass
+        except Exception:
+            logging.warning(
+                "Failed to delete export file %s",
+                self.storage_file_name,
+                exc_info=True,
+            )
+
+    def delete(self, *args, **kwargs) -> None:
+        self.delete_file()
+        super().delete(*args, **kwargs)
 
     def run(self) -> None:
         """Runs the export asynchronously."""
@@ -434,17 +463,17 @@ class ExportTask(Task):
         template = Template.find(name=self.template_name)
         assert template is not None
         logging.info(
-            f"Rendering template {template.name} to {FILE_STORAGE_CLIENT.file_path(self.file_name)}"
+            f"Rendering template {template.name} to {FILE_STORAGE_CLIENT.file_path(self.storage_file_name)}"
         )
 
         FILE_STORAGE_CLIENT.put_file(
-            self.file_name,
+            self.storage_file_name,
             (template.render(export_data, None) or "").encode(),
         )
 
     @property
     def file_contents(self) -> bytes:
-        return FILE_STORAGE_CLIENT.get_file(self.file_name)
+        return FILE_STORAGE_CLIENT.get_file(self.storage_file_name)
 
     def get_tagged_data(
         self,

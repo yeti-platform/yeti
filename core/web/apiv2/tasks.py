@@ -170,6 +170,7 @@ def patch_export(
             status_code=409,
             detail=f"ExportTask {updated_export.name} conflicts with an existing export name or output file",
         )
+    old_storage_file = db_export.storage_file_name
     try:
         new = updated_export.save()
     except errors.ObjectExistsError:
@@ -177,6 +178,8 @@ def patch_export(
             status_code=409,
             detail=f"ExportTask {updated_export.name} conflicts with an existing export name or output file",
         )
+    if old_storage_file != new.storage_file_name:
+        db_export.delete_file()
     return new
 
 
@@ -187,8 +190,15 @@ def export_content(httpreq: Request, export_id: str) -> StreamingResponse:
     if not export:
         raise HTTPException(status_code=404, detail=f"ExportTask {export_id} not found")
     _require_export_owner(httpreq.state.user, export)
+    try:
+        contents = export.file_contents
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"ExportTask {export_id} has not produced any output yet",
+        )
     return StreamingResponse(
-        io.BytesIO(export.file_contents),
+        io.BytesIO(contents),
         headers={
             "Cache-Control": "no-cache",
             "Content-Disposition": f"attachment; filename={export.file_name}",

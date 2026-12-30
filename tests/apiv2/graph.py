@@ -339,6 +339,29 @@ class SimpleGraphTest(unittest.TestCase):
         self.assertEqual(len(data["vertices"]), 1)
         self.assertEqual(data["vertices"][malware.extended_id]["name"], "malware1")
 
+    def test_graph_search_rejects_disallowed_filter_keys(self):
+        """Disallowed filter keys (such as `password` or `api_keys`) are
+        rejected with 400 so `/graph/search` cannot act as a regex oracle
+        against sensitive vertex fields when RBAC is off."""
+        for bad_key in ("password", "api_keys", "arbitrary_field", "_rev"):
+            response = client.post(
+                "/api/v2/graph/search",
+                json={
+                    "source": self.entity1.extended_id,
+                    "hops": 2,
+                    "graph": "acls",
+                    "direction": "inbound",
+                    "filter": [{"key": bad_key, "value": ".*", "operator": "=~"}],
+                    "include_original": False,
+                },
+            )
+            self.assertEqual(response.status_code, 400, (bad_key, response.text))
+
+        with self.assertRaises(ValueError):
+            UserSensitive.filter({"password~": "^\\$2b\\$"})
+        with self.assertRaises(ValueError):
+            UserSensitive.filter({}, sorting=[("password", True)])
+
     def test_add_link(self):
         response = client.post(
             "/api/v2/graph/add",
