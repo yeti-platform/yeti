@@ -1639,3 +1639,143 @@ class rbacTest(unittest.TestCase):
         self.assertFalse(
             self.user2.has_permissions(alice_query.extended_id, roles.Permission.READ)
         )
+
+    def test_tags_endpoints_enforce_global_permissions(self):
+        """All /api/v2/tags routes enforce global READ/WRITE/DELETE permissions
+        under RBAC, and POST /tags/ refuses duplicate names with 409."""
+        from core.schemas.tag import Tag
+
+        t1 = Tag(name="tag-rbac-1", description="initial", count=3).save()
+        t2 = Tag(name="tag-rbac-2").save()
+        headers = {"Authorization": f"Bearer {self.user1_token}"}
+
+        # Role.NONE: refused on every tags route, including reads.
+        self.user1.update_fields({"global_role": int(roles.Role.NONE)})
+        self.assertEqual(
+            client.get(f"/api/v2/tags/{t1.id}", headers=headers).status_code, 403
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/search",
+                json={"name": "tag-rbac", "page": 0, "count": 10},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/get/multiple",
+                json={"names": ["tag-rbac-1"], "page": 0, "count": 10},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+
+        # Role.READER: can read/search, cannot create/update/merge/delete.
+        self.user1.update_fields({"global_role": int(roles.Role.READER)})
+        self.assertEqual(
+            client.get(f"/api/v2/tags/{t1.id}", headers=headers).status_code, 200
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/search",
+                json={"name": "tag-rbac", "page": 0, "count": 10},
+                headers=headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/get/multiple",
+                json={"names": ["tag-rbac-1"], "page": 0, "count": 10},
+                headers=headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/",
+                json={"name": "tag-rbac-1", "description": "modified"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.put(
+                f"/api/v2/tags/{t1.id}",
+                json={"name": "tag-rbac-1", "description": "modified"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/merge",
+                json={"merge": ["tag-rbac-2"], "merge_into": "tag-rbac-1"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.delete(f"/api/v2/tags/{t1.id}", headers=headers).status_code, 403
+        )
+        refreshed = Tag.get(t1.id)
+        assert refreshed is not None
+        self.assertEqual(refreshed.description, "initial")
+        self.assertEqual(refreshed.count, 3)
+
+        # Role.WRITER: can create/update (409 on duplicate), still cannot merge/delete.
+        self.user1.update_fields({"global_role": int(roles.Role.WRITER)})
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/",
+                json={"name": "tag-rbac-1", "description": "overwrite"},
+                headers=headers,
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/",
+                json={"name": "tag-rbac-3", "description": "new"},
+                headers=headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.put(
+                f"/api/v2/tags/{t1.id}",
+                json={"name": "tag-rbac-1", "description": "updated"},
+                headers=headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/merge",
+                json={"merge": ["tag-rbac-2"], "merge_into": "tag-rbac-1"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.delete(f"/api/v2/tags/{t2.id}", headers=headers).status_code, 403
+        )
+
+        # Role.OWNER: can merge and delete.
+        self.user1.update_fields({"global_role": int(roles.Role.OWNER)})
+        self.assertEqual(
+            client.post(
+                "/api/v2/tags/merge",
+                json={
+                    "merge": ["tag-rbac-2"],
+                    "merge_into": "tag-rbac-1",
+                    "permanent": True,
+                },
+                headers=headers,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            client.delete(f"/api/v2/tags/{t1.id}", headers=headers).status_code, 200
+        )
