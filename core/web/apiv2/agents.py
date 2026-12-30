@@ -74,7 +74,7 @@ def list_sessions_proxy(httpreq: Request) -> List[ADKSession]:
     """
     Proxies the request to retrieve sessions for a given user from the Agent Service.
     """
-    user_id = httpreq.state.username
+    user_id = httpreq.state.user.id
     agent_url = f"{AGENT_LIST_SESSIONS_ENDPOINT.format(user_id=user_id)}"
     response = _agent_request("get", agent_url)
     if response.status_code != 200:
@@ -90,7 +90,7 @@ def get_session_proxy(httpreq: Request, session_id: str) -> ADKSession:
     """
     Proxies the request to retrieve a single session for a given user from the Agent Service.
     """
-    user_id = httpreq.state.username
+    user_id = httpreq.state.user.id
     agent_url = (
         f"{AGENT_GET_SESSION_ENDPOINT.format(user_id=user_id, session_id=session_id)}"
     )
@@ -148,7 +148,7 @@ def delete_session_proxy(httpreq: Request, session_id: str) -> None:
     The user id comes from the request rather than the caller, as it does for
     reads, so a session can only be deleted by the user it belongs to.
     """
-    user_id = httpreq.state.username
+    user_id = httpreq.state.user.id
     agent_url = AGENT_GET_SESSION_ENDPOINT.format(
         user_id=user_id, session_id=session_id
     )
@@ -162,12 +162,12 @@ def delete_session_proxy(httpreq: Request, session_id: str) -> None:
 def chat_proxy(httpreq: Request, message: dict):
     """Proxies a chat message to the Agent Service and streams the response back to the client."""
 
-    username = httpreq.state.username
+    user_id = httpreq.state.user.id
     # An allowlist rather than a passthrough: user_id is taken from the
     # authenticated request, so forwarding the body wholesale would let a caller
     # set it themselves and read another user's session.
     agent_payload = {
-        "user_id": username,
+        "user_id": user_id,
         "session_id": message.get("session_id"),
         "text": message.get("text"),
         "model": message.get("model"),

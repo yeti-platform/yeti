@@ -4,11 +4,11 @@ from enum import Enum
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from core import errors
 from core.schemas import rbac, roles
 from core.schemas.user import RegisteredApiKey, User, UserSensitive
 from core.web.apiv2.auth import (
     GetCurrentUserWithPermissions,
-    get_current_user,
     reject_api_key_auth,
 )
 
@@ -142,7 +142,9 @@ def search(request: SearchUserRequest) -> SearchUserResponse:
 @router.post("/toggle")
 def toggle(
     request: ToggleUserRequest,
-    current_user: User = Depends(GetCurrentUserWithPermissions(admin=True)),
+    current_user: User = Depends(
+        GetCurrentUserWithPermissions(admin=True, interactive_only=True)
+    ),
 ) -> User:
     """Toggles a user's enabled or admin state."""
     if current_user.id == request.user_id:
@@ -154,31 +156,39 @@ def toggle(
     if not user:
         raise HTTPException(status_code=404, detail="user {user_id} not found")
     if request.field == ToggleableField.admin:
-        user.admin = not user.admin
-        if not user.admin:
+        new_admin = not user.admin
+        if not new_admin:
             # Drop default admin group access before clearing the flag so a
             # partial failure cannot leave a non-admin owning system groups.
+            user.admin = False
             rbac.assign_default_groups(user)
-            return user.save()
-        saved = user.save()
-        rbac.assign_default_groups(saved)
-        return saved
-    elif request.field == ToggleableField.enabled:
-        user.enabled = not user.enabled
-    return user.save()
+            saved = user.update_fields({"admin": False})
+        else:
+            saved = user.update_fields({"admin": True})
+            if saved:
+                rbac.assign_default_groups(saved)
+    else:
+        saved = user.update_fields({"enabled": not user.enabled})
+    if not saved:
+        raise HTTPException(status_code=404, detail="user {user_id} not found")
+    return saved
 
 
 @router.patch("/role")
 def update_user_role(
     request: PatchRoleRequest,
-    current_user: User = Depends(GetCurrentUserWithPermissions(admin=True)),
+    current_user: User = Depends(
+        GetCurrentUserWithPermissions(admin=True, interactive_only=True)
+    ),
 ) -> User:
     """Updates a user's profile - only the role for now."""
     user = UserSensitive.get(request.user_id)
     if not user:
         raise HTTPException(status_code=404, detail=f"user {request.user_id} not found")
-    user.global_role = request.role
-    return user.save()
+    saved = user.update_fields({"global_role": int(request.role)})
+    if not saved:
+        raise HTTPException(status_code=404, detail=f"user {request.user_id} not found")
+    return saved
 
 
 @router.post("/new-api-key")
@@ -198,7 +208,6 @@ def new_api_key(
     token = user.create_api_key(
         request.name, scopes=request.scopes, expiration_delta=request.expiration
     )
-    user.save()
     return NewAPIKeyResponse(
         name=request.name, token=token, api_keys=user.api_keys or {}
     )
@@ -218,15 +227,12 @@ def toggle_api_key(
     if not user:
         raise HTTPException(status_code=404, detail="user {user_id} not found")
 
-    assert isinstance(user.api_keys, dict)
-    if request.name not in user.api_keys:
+    updated_key = user.toggle_api_key(request.name)
+    if updated_key is None:
         raise HTTPException(
             status_code=401, detail=f"{request.name}: invalid API key name"
         )
-
-    user.api_keys[request.name].enabled = not user.api_keys[request.name].enabled
-    user.save()
-    return user.api_keys[request.name]
+    return updated_key
 
 
 @router.post("/delete-api-key")
@@ -251,7 +257,7 @@ def reset_api_key(
         )
     user.delete_api_key(request.name)
 
-    return DeleteApiKeyResponse(api_keys=user.api_keys)
+    return DeleteApiKeyResponse(api_keys=user.api_keys or {})
 
 
 @router.post("/reset-password")
@@ -270,14 +276,18 @@ def reset_password(
     if not user:
         raise HTTPException(status_code=404, detail="user {user_id} not found")
 
-    user.set_password(request.new_password)
-    return user.save()
+    saved = user.update_password(request.new_password)
+    if not saved:
+        raise HTTPException(status_code=404, detail="user {user_id} not found")
+    return saved
 
 
 @router.delete("/{user_id}")
 def delete(
     user_id: str,
-    current_user: User = Depends(GetCurrentUserWithPermissions(admin=True)),
+    current_user: User = Depends(
+        GetCurrentUserWithPermissions(admin=True, interactive_only=True)
+    ),
 ) -> None:
     """Deletes a user from the database."""
     user = UserSensitive.get(user_id)
@@ -289,11 +299,18 @@ def delete(
 @router.post("/")
 def create(
     request: NewUserRequest,
-    current_user: User = Depends(GetCurrentUserWithPermissions(admin=True)),
+    current_user: User = Depends(
+        GetCurrentUserWithPermissions(admin=True, interactive_only=True)
+    ),
 ) -> User:
     """Creates a new user."""
     user = UserSensitive(username=request.username, admin=request.admin)
     user.set_password(request.password)
-    user = user.save()
+    try:
+        user = user.save(upsert=False)
+    except errors.ObjectExistsError:
+        raise HTTPException(
+            status_code=409, detail=f"User {request.username} already exists"
+        )
     rbac.assign_default_groups(user)
     return user

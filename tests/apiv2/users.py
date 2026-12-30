@@ -21,10 +21,10 @@ class userTest(unittest.TestCase):
         self.admin = UserSensitive(username="admin", admin=True).save()
         self.user = UserSensitive(username="tomchop", admin=False).save()
         self.admin_token = create_access_token(
-            {"sub": self.admin.username, "enabled": True}
+            {"sub": self.admin.username, "uid": self.admin.id, "enabled": True}
         )
         self.user_token = create_access_token(
-            {"sub": self.user.username, "enabled": True}
+            {"sub": self.user.username, "uid": self.user.id, "enabled": True}
         )
 
         self.group1 = rbac.Group(name="testGroup").save()
@@ -440,3 +440,217 @@ class userTest(unittest.TestCase):
                 with self.subTest(token_kind=label, path=path):
                     res = client.post(path, json=payload, headers=headers)
                     self.assertEqual(res.status_code, 403, res.text)
+
+    def test_admin_api_key_cannot_manage_accounts(self):
+        """Neither a raw admin API key nor an exchanged /auth/api-token session
+        may create, toggle, change role of, or delete accounts."""
+        raw_key = self.admin.create_api_key("admin-ci")
+        exchanged = client.post(
+            "/api/v2/auth/api-token", headers={"x-yeti-apikey": raw_key}
+        ).json()["access_token"]
+
+        for label, token in (("raw", raw_key), ("exchanged", exchanged)):
+            headers = {"Authorization": f"Bearer {token}"}
+            with self.subTest(token_kind=label, route="create"):
+                res = client.post(
+                    "/api/v2/users/",
+                    json={"username": "backdoor", "password": "pw", "admin": True},
+                    headers=headers,
+                )
+                self.assertEqual(res.status_code, 403, res.text)
+            with self.subTest(token_kind=label, route="toggle"):
+                res = client.post(
+                    "/api/v2/users/toggle",
+                    json={"user_id": self.user.id, "field": "admin"},
+                    headers=headers,
+                )
+                self.assertEqual(res.status_code, 403, res.text)
+            with self.subTest(token_kind=label, route="role"):
+                res = client.patch(
+                    "/api/v2/users/role",
+                    json={"user_id": self.user.id, "role": roles.Role.OWNER},
+                    headers=headers,
+                )
+                self.assertEqual(res.status_code, 403, res.text)
+            with self.subTest(token_kind=label, route="delete"):
+                res = client.delete(
+                    f"/api/v2/users/{self.user.id}",
+                    headers=headers,
+                )
+                self.assertEqual(res.status_code, 403, res.text)
+
+        self.assertIsNone(UserSensitive.find(username="backdoor"))
+        refreshed = UserSensitive.get(self.user.id)
+        assert refreshed is not None
+        self.assertFalse(refreshed.admin)
+
+    def test_create_user_existing_username_returns_409(self):
+        """Creating a user whose username already exists must return 409 without
+        overwriting password, enabled flag, or role."""
+        existing = UserSensitive(
+            username="disabled", enabled=False, global_role=roles.Role.OWNER
+        )
+        existing.set_password("old")
+        existing = existing.save()
+
+        response = client.post(
+            "/api/v2/users/",
+            json={"username": "disabled", "password": "new", "admin": True},
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"], "User disabled already exists")
+
+        user = UserSensitive.find(username="disabled")
+        assert user is not None
+        self.assertEqual(user.id, existing.id)
+        self.assertFalse(user.enabled)
+        self.assertFalse(user.admin)
+        self.assertEqual(user.global_role, roles.Role.OWNER)
+        self.assertTrue(user.verify_password("old"))
+
+    def test_recreating_deleted_username_does_not_inherit_sessions_or_exports(self):
+        """Deleting a user invalidates its interactive sessions (via uid binding)
+        and removes its owned ExportTasks, even if the username is recreated."""
+        from core.schemas.task import ExportTask
+        from core.schemas.template import Template
+
+        Template(name="t", template="{{ data }}").save()
+        export = ExportTask(
+            name="tomchop-export", template_name="t", owner=self.user.username
+        ).save()
+        other_export = ExportTask(
+            name="admin-export", template_name="t", owner=self.admin.username
+        ).save()
+
+        # Verify old interactive session works before deletion.
+        old_headers = {"Authorization": f"Bearer {self.user_token}"}
+        self.assertEqual(
+            client.get("/api/v2/auth/me", headers=old_headers).status_code, 200
+        )
+
+        # Delete user via API.
+        res = client.delete(
+            f"/api/v2/users/{self.user.id}",
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIsNone(ExportTask.get(export.id))
+        self.assertIsNotNone(ExportTask.get(other_export.id))
+
+        # Recreate the same username (even as an admin).
+        res = client.post(
+            "/api/v2/users/",
+            json={"username": "tomchop", "password": "newpw", "admin": True},
+            headers={"Authorization": f"Bearer {self.admin_token}"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        new_id = res.json()["id"]
+        self.assertNotEqual(new_id, self.user.id)
+
+        # Old session token (old uid) and uid-less legacy token must both be refused.
+        self.assertEqual(
+            client.get("/api/v2/auth/me", headers=old_headers).status_code, 401
+        )
+        uidless_token = create_access_token({"sub": "tomchop", "enabled": True})
+        self.assertEqual(
+            client.get(
+                "/api/v2/auth/me",
+                headers={"Authorization": f"Bearer {uidless_token}"},
+            ).status_code,
+            401,
+        )
+
+    def test_concurrent_reset_password_does_not_revert_admin_changes(self):
+        """A password reset whose hash finishes after an admin disables, demotes,
+        lowers role, or revokes/deletes an API key must not overwrite those fields."""
+        from unittest import mock
+
+        target = UserSensitive(
+            username="victim", admin=True, enabled=True, global_role=roles.Role.OWNER
+        )
+        target.set_password("initial")
+        target = target.save()
+        key_keep = target.create_api_key("keep-disabled")
+        target.create_api_key("to-delete")
+
+        target_token = create_access_token(
+            {"sub": target.username, "uid": target.id, "enabled": True}
+        )
+
+        # Deterministically interleave admin mutations while bcrypt is running
+        # inside reset-password's update_password().
+        orig_set_password = UserSensitive.set_password
+        interleaved = {"done": False}
+
+        def slow_set_password(self_user, plain_password: str) -> None:
+            orig_set_password(self_user, plain_password)
+            if not interleaved["done"]:
+                interleaved["done"] = True
+                admin_h = {"Authorization": f"Bearer {self.admin_token}"}
+                self.assertEqual(
+                    client.post(
+                        "/api/v2/users/toggle",
+                        json={"user_id": target.id, "field": "enabled"},
+                        headers=admin_h,
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/v2/users/toggle",
+                        json={"user_id": target.id, "field": "admin"},
+                        headers=admin_h,
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.patch(
+                        "/api/v2/users/role",
+                        json={"user_id": target.id, "role": roles.Role.READER},
+                        headers=admin_h,
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/v2/users/toggle-api-key",
+                        json={"user_id": target.id, "name": "keep-disabled"},
+                        headers=admin_h,
+                    ).status_code,
+                    200,
+                )
+                self.assertEqual(
+                    client.post(
+                        "/api/v2/users/delete-api-key",
+                        json={"user_id": target.id, "name": "to-delete"},
+                        headers=admin_h,
+                    ).status_code,
+                    200,
+                )
+
+        with mock.patch.object(UserSensitive, "set_password", slow_set_password):
+            res = client.post(
+                "/api/v2/users/reset-password",
+                json={"user_id": target.id, "new_password": "updated"},
+                headers={"Authorization": f"Bearer {target_token}"},
+            )
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertTrue(interleaved["done"])
+
+        final = UserSensitive.get(target.id)
+        assert final is not None
+        self.assertTrue(final.verify_password("updated"))
+        self.assertFalse(final.enabled)
+        self.assertFalse(final.admin)
+        self.assertEqual(final.global_role, roles.Role.READER)
+        assert final.api_keys is not None
+        self.assertIn("keep-disabled", final.api_keys)
+        self.assertFalse(final.api_keys["keep-disabled"].enabled)
+        self.assertNotIn("to-delete", final.api_keys)
+        self.assertEqual(
+            client.get(
+                "/api/v2/auth/me", headers={"Authorization": f"Bearer {key_keep}"}
+            ).status_code,
+            401,
+        )

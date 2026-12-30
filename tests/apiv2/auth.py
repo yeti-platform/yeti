@@ -308,6 +308,20 @@ class AuthTest(unittest.TestCase):
             401,
         )
 
+    def test_exchanged_api_session_cannot_renew_itself(self) -> None:
+        """An exchanged /auth/api-token session carries token_use=session and
+        must not be accepted back by /auth/api-token to extend its lifetime."""
+        res = client.post(
+            "/api/v2/auth/api-token", headers={"x-yeti-apikey": self.user1_apikey}
+        )
+        self.assertEqual(res.status_code, 200)
+        session_token = res.json()["access_token"]
+
+        renew = client.post(
+            "/api/v2/auth/api-token", headers={"x-yeti-apikey": session_token}
+        )
+        self.assertEqual(renew.status_code, 401, renew.text)
+
 
 ALLOWED_CLIENT_ID = "allowed-client.apps.googleusercontent.com"
 EXCHANGE_PATH = "/api/v2/auth/google-access-token"
@@ -386,6 +400,31 @@ class GoogleAccessTokenTest(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["username"], "alice@example.com")
+
+    def test_exchanged_google_session_cannot_manage_keys_or_passwords(self) -> None:
+        """Tokens minted via /google-access-token carry token_use=session and
+        must be refused on key/password management routes."""
+        token = self._exchange().json()["access_token"]
+        alice = UserSensitive.find(username="alice@example.com")
+        assert alice is not None
+        headers = {"authorization": f"Bearer {token}"}
+
+        self.assertEqual(
+            client.post(
+                "/api/v2/users/new-api-key",
+                json={"user_id": alice.id, "name": "permanent"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/users/reset-password",
+                json={"user_id": alice.id, "new_password": "pw"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
 
     def test_token_sent_in_form_body(self) -> None:
         self._exchange()
@@ -693,3 +732,66 @@ class OIDCLoginTest(unittest.TestCase):
             "Please contact your server admin.",
         )
         self.assertIn("Invalid claim: 'iss'", "\n".join(logs.output))
+
+    def test_oidc_token_exchange_cannot_manage_keys_or_accounts(self) -> None:
+        """Sessions minted via /oidc-callback-token carry token_use=session and
+        must be refused on key/password/account management routes."""
+        admin = UserSensitive(
+            username="oidc-admin@example.com", admin=True, enabled=True
+        ).save()
+        res = self.token_login(
+            {"email": "oidc-admin@example.com", "email_verified": True}
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        token = res.json()["access_token"]
+        headers = {"authorization": f"Bearer {token}"}
+
+        # Still accepted for normal API routes.
+        self.assertEqual(
+            client.get("/api/v2/auth/me", headers=headers).status_code, 200
+        )
+        # Refused for key, password, and account management.
+        self.assertEqual(
+            client.post(
+                "/api/v2/users/new-api-key",
+                json={"user_id": admin.id, "name": "minted"},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            client.post(
+                "/api/v2/users/",
+                json={"username": "backdoor", "password": "pw", "admin": True},
+                headers=headers,
+            ).status_code,
+            403,
+        )
+
+    def test_oidc_browser_session_bound_to_user_id(self) -> None:
+        """An OIDC browser cookie must stop working if the user is deleted and
+        recreated under the same email address."""
+        old_user = UserSensitive(
+            username="reused@example.com", admin=False, enabled=True
+        ).save()
+        res = self.browser_login(
+            {"email": "reused@example.com", "email_verified": True}
+        )
+        self.assertEqual(res.status_code, 307)
+        cookie_val = res.cookies.get("yeti_session")
+        assert cookie_val is not None
+        self.assertEqual(
+            client.get(
+                "/api/v2/auth/me", headers={"cookie": f"yeti_session={cookie_val}"}
+            ).status_code,
+            200,
+        )
+
+        old_user.delete()
+        UserSensitive(username="reused@example.com", admin=True, enabled=True).save()
+        self.assertEqual(
+            client.get(
+                "/api/v2/auth/me", headers={"cookie": f"yeti_session={cookie_val}"}
+            ).status_code,
+            401,
+        )

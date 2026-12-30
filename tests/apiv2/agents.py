@@ -47,8 +47,8 @@ class AgentsProxyTest(unittest.TestCase):
         database_arango.db.connect(database="yeti_test")
         database_arango.db.truncate()
 
-        user = UserSensitive(username="test", password="test", enabled=True).save()
-        apikey = user.create_api_key("default")
+        self.user = UserSensitive(username="test", password="test", enabled=True).save()
+        apikey = self.user.create_api_key("default")
         token_data = client.post(
             "/api/v2/auth/api-token", headers={"x-yeti-apikey": apikey}
         ).json()
@@ -155,8 +155,8 @@ class AgentsProxyTest(unittest.TestCase):
 
         sent = agent_service.stream.call_args.kwargs["json"]
         self.assertEqual(sent["persona"], "SOC analyst")
-        # user_id comes from the authenticated request, never from the body.
-        self.assertEqual(sent["user_id"], "test")
+        # user_id comes from the authenticated user's id, never from the body.
+        self.assertEqual(sent["user_id"], self.user.id)
 
     @mock.patch("core.web.apiv2.agents.httpx.AsyncClient")
     def test_stream_cannot_be_told_which_user_it_is(self, mock_client_cls):
@@ -171,7 +171,22 @@ class AgentsProxyTest(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
 
         sent = agent_service.stream.call_args.kwargs["json"]
-        self.assertEqual(sent["user_id"], "test")
+        self.assertEqual(sent["user_id"], self.user.id)
+
+    @mock.patch("core.web.apiv2.agents.httpx.Client")
+    def test_sessions_keyed_by_user_id_not_username(self, mock_client_cls):
+        """Session proxy routes must address the agent service by user.id so a
+        recreated username does not inherit a deleted user's chat history."""
+        mock_response = mock.Mock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = []
+        mock_get = mock_client_cls.return_value.__enter__.return_value.get
+        mock_get.return_value = mock_response
+
+        res = client.get("/api/v2/agents/sessions")
+        self.assertEqual(res.status_code, 200, res.text)
+        called_url = mock_get.call_args.args[0]
+        self.assertTrue(called_url.endswith(f"/sessions/{self.user.id}"), called_url)
 
     @mock.patch("core.web.apiv2.agents.httpx.Client")
     def test_list_tools_forwards_names_and_descriptions(self, mock_client_cls):
@@ -205,8 +220,8 @@ class AgentsUnavailableTest(unittest.TestCase):
         database_arango.db.connect(database="yeti_test")
         database_arango.db.truncate()
 
-        user = UserSensitive(username="test", password="test", enabled=True).save()
-        apikey = user.create_api_key("default")
+        self.user = UserSensitive(username="test", password="test", enabled=True).save()
+        apikey = self.user.create_api_key("default")
         token_data = client.post(
             "/api/v2/auth/api-token", headers={"x-yeti-apikey": apikey}
         ).json()

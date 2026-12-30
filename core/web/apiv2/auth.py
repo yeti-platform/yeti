@@ -138,14 +138,24 @@ def get_current_user(
     user = UserSensitive.find(username=username)
     if user is None:
         raise credentials_exception
-    # Both raw API keys and session tokens exchanged via /auth/api-token carry
-    # the key's `name` (and `jti`) so revoking or deleting the key takes effect
-    # immediately.
+    # Raw API keys and /auth/api-token sessions carry `name` (and `jti`) so
+    # revoking or deleting the key takes effect immediately. Exchanged sessions
+    # (from /auth/api-token, /auth/oidc-callback-token, /auth/google-access-token)
+    # carry `token_use == "session"`. Interactive browser/password sessions carry
+    # neither and are bound to the account instance via `uid`.
     request.state.auth_via_api_key = "name" in payload
+    request.state.auth_non_interactive = (
+        request.state.auth_via_api_key or payload.get("token_use") == "session"
+    )
     if request.state.auth_via_api_key:
         try:
             user.validate_api_key_payload(payload)
         except ValueError:
+            raise credentials_exception
+        if "uid" in payload and payload.get("uid") != user.id:
+            raise credentials_exception
+    else:
+        if not payload.get("uid") or payload.get("uid") != user.id:
             raise credentials_exception
     request.state.username = user.username
     request.state.user = user
@@ -156,10 +166,10 @@ def reject_api_key_auth(
     request: Request,
     current_user: UserSensitive = Depends(get_current_user),
 ) -> UserSensitive:
-    if getattr(request.state, "auth_via_api_key", False):
+    if getattr(request.state, "auth_non_interactive", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="API keys cannot be used to manage API keys or passwords",
+            detail="API keys and exchanged tokens cannot be used to manage accounts, API keys, or passwords",
         )
     return current_user
 
@@ -181,14 +191,26 @@ class GetCurrentUserWithPermissions:
         user: User = Depends(GetCurrentUserWithPermissions(admin=True))
     """
 
-    def __init__(self, admin: bool):
+    def __init__(self, admin: bool, interactive_only: bool = False):
         self.admin = admin
+        self.interactive_only = interactive_only
 
-    def __call__(self, user: User = Depends(get_current_user)) -> User:
+    def __call__(
+        self,
+        request: Request,
+        user: User = Depends(get_current_user),
+    ) -> User:
         if not user.admin:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"user {user.username} is not an admin",
+            )
+        if self.interactive_only and getattr(
+            request.state, "auth_non_interactive", False
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API keys and exchanged tokens cannot be used to manage accounts, API keys, or passwords",
             )
         return user
 
@@ -215,7 +237,12 @@ def _api_session_for(username: str) -> dict[str, str]:
         )
 
     access_token = create_access_token(
-        data={"sub": user.username, "enabled": user.enabled},
+        data={
+            "sub": user.username,
+            "uid": user.id,
+            "enabled": user.enabled,
+            "token_use": "session",
+        },
         expires_delta=ACCESS_TOKEN_EXPIRE_DELTA,
     )
     return {"access_token": access_token, "token_type": "bearer"}
@@ -357,7 +384,7 @@ async def oidc_callback(request: Request) -> RedirectResponse:
         )
 
     access_token = create_access_token(
-        data={"sub": db_user.username, "enabled": db_user.enabled},
+        data={"sub": db_user.username, "uid": db_user.id, "enabled": db_user.enabled},
         expires_delta=BROWSER_TOKEN_EXPIRE_DELTA,
     )
     response = RedirectResponse(url="/")
@@ -496,7 +523,7 @@ if AUTH_MODULE == "local":
             if not user:
                 user = UserSensitive(username="yeti", admin=True)
                 user.set_password("yeti")
-                user.save()
+                user = user.save()
         else:
             user = UserSensitive.find(username=form_data.username)
             if not (user and user.verify_password(form_data.password)):
@@ -513,7 +540,7 @@ if AUTH_MODULE == "local":
                 )
 
         access_token = create_access_token(
-            data={"sub": user.username, "enabled": user.enabled},
+            data={"sub": user.username, "uid": user.id, "enabled": user.enabled},
             expires_delta=BROWSER_TOKEN_EXPIRE_DELTA,
         )
         response.set_cookie(key="yeti_session", value=access_token, httponly=True)
@@ -535,6 +562,9 @@ def login_api(x_yeti_api_key_token: str = Security(api_key_header)) -> dict[str,
             algorithms=[ALGORITHM],
         )
     except jwt.PyJWTError:
+        raise credentials_exception
+
+    if payload.get("token_use") == "session":
         raise credentials_exception
 
     user = UserSensitive.find(username=payload.get("sub"))
@@ -559,8 +589,10 @@ def login_api(x_yeti_api_key_token: str = Security(api_key_header)) -> dict[str,
 
     token_data: dict[str, Any] = {
         "sub": user.username,
+        "uid": user.id,
         "enabled": user.enabled,
         "name": api_key.name,
+        "token_use": "session",
     }
     if api_key.jti is not None:
         token_data["jti"] = api_key.jti
