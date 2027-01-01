@@ -10,7 +10,7 @@ from core.schemas import task
 from core.schemas.observable import Observable, ObservableType
 from core.schemas.observables import wallet
 
-DEFAULT_NODE_URL = "https://node.somenano.com/proxy"
+DEFAULT_NODE_URL = "https://rainstorm.city/api"
 HISTORY_ROWS = 25
 ALPHABET = "13456789abcdefghijkmnopqrstuwxyz"
 PREFIXES = ("nano_", "xrb_")

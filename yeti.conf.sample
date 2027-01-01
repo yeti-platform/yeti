@@ -273,7 +273,7 @@ limit=25
 api_key=
 
 [nano]
-# Nano node RPC URL. Defaults to the public node https://node.somenano.com/proxy.
+# Nano node RPC URL. Defaults to the public node https://rainstorm.city/api.
 # Override with YETI_NANO_NODE_URL. No API key is needed.
 node_url=
 
